@@ -321,7 +321,20 @@ var (
 err = db.QueryRow(ctx,
     `SELECT name, email FROM public.user WHERE id = $1`, userID,
 ).Scan(&name, &email)
+
+// Low-level: scan the whole row into a struct pointer variable
+var user *User
+err = db.QueryRow(ctx,
+    `SELECT * FROM public.user WHERE id = $1`, userID,
+).Scan(&user)
 ```
+
+When `Scan` gets a single destination that is a pointer to a struct which does not
+implement `sql.Scanner`, the result columns are scanned into the struct fields
+instead of into one column value. A pointer to a struct pointer (`**User` as above)
+works too: a nil struct pointer is allocated and only assigned after a successful
+scan, while a non-nil one is scanned into in place without being reset first, so
+struct fields without a corresponding result column keep their current values.
 
 ### Querying a single row by primary key
 
