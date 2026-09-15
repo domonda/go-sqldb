@@ -691,7 +691,13 @@ Table and column names are validated by the `QueryFormatter`: every built-in for
 
 ### Redacting secret arguments in logs and errors
 
-When a query fails, `WrapErrorWithQuery` calls `FormatQuery` to include the SQL statement in the error message—which often ends up in logs. Two opt-in layers prevent secrets (passwords, API keys, tokens, PII) from leaking:
+When a query fails, `WrapErrorWithQuery` calls `FormatQuery` to include the SQL statement in the error message—which often ends up in logs. Three opt-in layers prevent secrets (passwords, API keys, tokens, PII) from leaking, each withholding more than the previous one:
+
+| Layer                                            | Error message contains      |
+| ------------------------------------------------ | --------------------------- |
+| `sqldb.KeepSecret`                               | query, secret args redacted |
+| `sqldb.ConnectionWithoutPlaceholderSubstitution` | query, args withheld        |
+| `sqldb.ConnectionWithoutQueryInErrors`           | neither query nor args      |
 
 1. **`sqldb.KeepSecret` (recommended, per argument)**: Wrap sensitive arguments individually. `FormatValue` renders them as `'***REDACTED***'` in every formatted query—including inside `db.Transaction` and across driver wrappers—while the underlying `driver.Valuer` / `sql.Scanner` still passes the real value to the database.
 
@@ -718,9 +724,29 @@ When a query fails, `WrapErrorWithQuery` calls `FormatQuery` to include the SQL 
    //                  SET password_hash = $1 WHERE id = $2
    ```
 
-   > **Note:** `ConnectionWithoutPlaceholderSubstitution` wraps only the core `sqldb.Connection` interface, so optional driver interfaces (`QueryBuilder`, `UpsertQueryBuilder`, `ReturningQueryBuilder`, `ConnPinner`, `ListenerConnection`) are not forwarded through the wrapper. If you use `db` struct/upsert/update helpers with a wrapped connection, configure `db.SetQueryBuilder(...)` explicitly with your driver's builder—or prefer per-argument `sqldb.KeepSecret` instead.
+3. **`sqldb.ConnectionWithoutQueryInErrors` (strictest, connection-wide)**: Wrap a `Connection` so errors carry no query at all. Use it when even the statement text must not reach logs, for example when a failed write of an extracted invoice would otherwise put that invoice into the error message. Like the wrapper above, it persists across `Connection.Begin`.
+
+   ```go
+   conn := pqconn.MustConnect(ctx, cfg)
+   db.SetConn(sqldb.ConnectionWithoutQueryInErrors(conn))
+   // errors now read: ... pq: duplicate key value violates unique constraint
+   ```
+
+> **Note:** Both connection wrappers wrap only the core `sqldb.Connection` interface, so optional driver interfaces (`QueryBuilder`, `UpsertQueryBuilder`, `ReturningQueryBuilder`, `ConnPinner`, `ListenerConnection`) are not forwarded through them. Without the driver's builder, `db` falls back to the global `StdReturningQueryBuilder`, which has no `Upsert`, so `db.UpsertRowStruct` fails, and `sqldb.PinConn` returns an error wrapping `errors.ErrUnsupported`. If you use `db` struct/upsert/update helpers with a wrapped connection, configure `db.SetQueryBuilder(...)` explicitly with your driver's builder—or prefer per-argument `sqldb.KeepSecret` instead.
+
+To strip the query from an individual error instead of a whole connection, call `sqldb.UnwrapErrorWithQuery(err)` (mirrored as `db.UnwrapErrorWithQuery`). It returns errors that carry no query unchanged, so it can be called unconditionally, and it finds the query wrapping via `errors.AsType`, so it also works on errors that were further wrapped with `%w`. Any error wrapping around the query wrapping is discarded together with it, because such an outer message already contains the query.
+
+```go
+err := db.Exec(ctx, /*sql*/ `INSERT INTO invoice (data) VALUES ($1)`, invoice)
+if err != nil {
+    log.Error(err)                      // full query for the operator
+    return db.UnwrapErrorWithQuery(err) // no query for the caller
+}
+```
 
 Custom `QueryFormatter` implementations must implement `SubstitutePlaceholders(query string, args []any) (string, error)`—most can delegate to `sqldb.SubstitutePlaceholders(f, query, args)`. On `StdQueryFormatter`, set `DisableSubstitutePlaceholders: true` to disable substitution without a wrapper.
+
+A custom `QueryFormatter` opts out of query wrapping by implementing `sqldb.QueryInErrorsOmitter`, which is what all query functions consult via `sqldb.WrapErrorWithQueryIfConfigured`. `sqldb.WrapErrorWithQuery` itself always wraps, so call it directly to attach a query regardless of configuration.
 
 ---
 
