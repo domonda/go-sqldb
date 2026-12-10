@@ -12,6 +12,37 @@ The driver sub-modules (`pqconn`, `mysqlconn`, `mssqlconn`, `sqliteconn`,
 `oraconn`) are tagged separately as `<module>/vX.Y.Z` and released in lockstep
 with the root module.
 
+## [v1.4.2] - 2026-12-10
+
+Dependency update. Still requires Go 1.26.
+
+[Diff](https://github.com/domonda/go-sqldb/compare/v1.4.1...v1.4.2)
+
+### Changed
+
+- Upgraded dependencies: `github.com/go-sql-driver/mysql` v1.10.1 → v1.11.0,
+  `github.com/microsoft/go-mssqldb` v1.11.2 → v1.12.0, `modernc.org/sqlite`
+  v1.61.0 → v1.64.0 (indirect, used by `zombiezen.com/go/sqlite`),
+  `github.com/DataDog/go-sqllexer` v0.2.5 → v0.2.7 and
+  `github.com/corazawaf/libinjection-go` v0.3.5 → v0.3.7. (`632ea68`)
+- `mysqlconn` now needs MySQL 8.0 or MariaDB 10.11 or newer: go-sql-driver/mysql
+  v1.11.0 dropped support for older servers. (`632ea68`)
+- With `mysqlconn`, a `BIGINT UNSIGNED` column read into an `any` destination
+  (`sqldb.AnyValue`, `Row.ScanValues`, `Row.ScanMap`) by a query without
+  arguments now yields `int64`, or decimal `[]byte` above `math.MaxInt64`,
+  instead of `uint64`. Queries with arguments already behaved this way, and
+  scans into typed fields are unaffected. Code that type-asserts `.(uint64)`
+  on such values needs updating. (`632ea68`)
+- `sqliteconn` requires `modernc.org/libc` v1.80.1 and `modernc.org/memory`
+  v1.12.1, exactly the versions `modernc.org/sqlite` v1.64.0 is built against.
+  (`2f076a3`, `5c5c7fb`)
+
+### For contributors
+
+- The `tools` module moves to the latest release of every gosec dependency,
+  including `google.golang.org/grpc` v1.85.1 and `golang.org/x/crypto`
+  v0.61.0. (`632ea68`)
+
 ## [v1.4.1] - 2026-10-26
 
 Dependency and security update. **Requires Go 1.26.**
