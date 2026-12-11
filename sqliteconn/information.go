@@ -131,13 +131,11 @@ func errRelationNotFound(schema, name string) error {
 	return fmt.Errorf("relation %q.%q: %w", schema, name, sql.ErrNoRows)
 }
 
-// columns uses PRAGMA table_info, which works for both tables and
-// views. dflt_value being non-NULL means a default was specified;
+// columns uses PRAGMA table_xinfo, which works for both tables and
+// views and exposes generated columns (hidden=2 STORED, hidden=3 VIRTUAL).
+// dflt_value being non-NULL means a default was specified;
 // pk > 0 indicates PK membership and the value gives the ordinal.
-// SQLite does not surface "computed column" through table_info, so
-// ReadOnly is conservatively false. Generated columns appear via
-// table_xinfo — we use the broader form to also pick those up,
-// marking them ReadOnly when hidden=2 (STORED) or hidden=3 (VIRTUAL).
+// Generated columns are marked Generated and ReadOnly.
 // Returns a wrapped sql.ErrNoRows if no relation by that name exists.
 func columns(ctx context.Context, q sqldb.Connection, qualified string) ([]sqldb.ColumnInfo, error) {
 	schema, name := splitSchemaName(qualified)

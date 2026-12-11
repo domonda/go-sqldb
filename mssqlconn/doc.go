@@ -31,6 +31,8 @@ SQL Server-specific features:
   - Pinned sessions via the sqldb.ConnPinner interface (Conn) for
     session-scoped state like sp_getapplock application locks
   - Default isolation level is sql.LevelReadCommitted
+  - MERGE-based upsert via UpsertQueryBuilder
+  - Schema introspection via sys.* catalog views (sqldb.Information)
   - EscapeIdentifier wraps identifiers in brackets when needed
   - DropAll, DropAllTables, and DropAllTypes for resetting test databases
 */

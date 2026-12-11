@@ -41,7 +41,7 @@ Oracle-specific features:
   - Default isolation level is sql.LevelReadCommitted
   - EscapeIdentifier wraps identifiers in double quotes when needed
   - MERGE-based upsert via UpsertQueryBuilder
-  - DropAll, DropAllTables, and DropAllTypes for resetting test databases
+  - DropAll and per-object DropAll* helpers for resetting test databases
   - Typed error inspection (IsUniqueViolation, IsForeignKeyViolation, etc.)
 */
 package oraconn

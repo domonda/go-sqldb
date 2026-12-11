@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for AI coding agents working with code in this repository.
 
 ## Architecture Overview
 
@@ -82,6 +82,7 @@ func MyValueFromContext(ctx context.Context) string {
 - Run `./mysqlconn/test/reset-mariadb-data.sh` after changing the MariaDB version
 - SQL Server integration tests use dockerized SQL Server 2022 on port 1434 (see `mssqlconn/test/docker-compose.yml`)
 - Run `./mssqlconn/test/reset-mssql-data.sh` after changing the SQL Server version
+- Oracle integration tests use dockerized Oracle Free 23 on port 1522 (see `oraconn/test/docker-compose.yml`, ephemeral container with no persistent volume)
 - Do **not** use `os.Exit(m.Run())` in `TestMain` — just call `m.Run()` directly
 
 ### Commit Message Guidelines
@@ -107,7 +108,7 @@ Types: `build`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `style`, `test`
 // Simple transaction
 err := db.Transaction(ctx, func(ctx context.Context) error {
     // All db.Conn(ctx) calls use the transaction
-    return db.Conn(ctx).Exec(/*sql*/ `INSERT ...`)
+    return db.Conn(ctx).Exec(ctx, /*sql*/ `INSERT ...`)
 })
 
 // Serialized transaction (for high concurrency scenarios)

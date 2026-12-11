@@ -12,6 +12,31 @@ The driver sub-modules (`pqconn`, `mysqlconn`, `mssqlconn`, `sqliteconn`,
 `oraconn`) are tagged separately as `<module>/vX.Y.Z` and released in lockstep
 with the root module.
 
+## [v1.4.3] - 2026-12-11
+
+Documentation readability and accuracy improvements across all packages and
+drivers. No code behavior changed.
+
+[Diff](https://github.com/domonda/go-sqldb/compare/v1.4.2...v1.4.3)
+
+### Changed
+
+- Reorganized the root README and `db`, `information`, and driver READMEs
+  (`pqconn`, `mysqlconn`, `mssqlconn`, `sqliteconn`, `oraconn`) with consistent
+  headings, concise tables, and working examples so features and driver
+  differences are easier to look up.
+- Aligned Go package and function doc comments (`doc.go`, `information.go`,
+  `queryformatter.go`, `update.go`, `db`, `information`, and driver packages)
+  with current signatures and behavior.
+
+### Fixed
+
+- Corrected inaccurate examples and driver details across the READMEs,
+  including read-only transaction usage, savepoint support on SQL Server and
+  Oracle, pinned-connection cleanup and advisory-lock checks, placeholder
+  redaction caveats, SQLite concurrency behavior, Oracle `PROCESSES` settings,
+  and missing changelog release links for `v1.4.1` and `v1.4.2`.
+
 ## [v1.4.2] - 2026-12-10
 
 Dependency update. Still requires Go 1.26.
@@ -365,6 +390,9 @@ connection management (`db` package), struct-to-row mapping, the PostgreSQL
 (`sqliteconn`) drivers, the `mockconn` test driver (`MockRows`,
 `MockStructRows`), and the `ErrQueryCanceled` sentinel.
 
+[v1.4.3]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.3
+[v1.4.2]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.2
+[v1.4.1]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.1
 [v1.4.0]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.0
 [v1.3.1]: https://github.com/domonda/go-sqldb/releases/tag/v1.3.1
 [v1.3.0]: https://github.com/domonda/go-sqldb/releases/tag/v1.3.0

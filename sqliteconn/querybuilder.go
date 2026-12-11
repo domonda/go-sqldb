@@ -46,10 +46,9 @@ func (b QueryBuilder) InsertUnique(formatter sqldb.QueryFormatter, table string,
 }
 
 // Upsert builds an INSERT ... ON CONFLICT DO UPDATE SET query.
-// Primary key columns are used as the conflict target,
+// Primary key columns are used as the conflict target, and
 // non-primary key columns are updated on conflict using excluded.column
-// references (since SQLite's sequential ? placeholders cannot reuse arguments
-// like PostgreSQL's positional $N placeholders).
+// references.
 func (b QueryBuilder) Upsert(formatter sqldb.QueryFormatter, table string, columns []sqldb.ColumnInfo) (query string, err error) {
 	hasNonPK := false
 	for i := range columns {

@@ -42,12 +42,13 @@
 // SQLite; ? for MySQL; @p1, @p2, ... for SQL Server; :1, :2, ... for Oracle).
 //
 // Identifier parameters (table and column names) are validated by the
-// [QueryFormatter]. The standard formatter and the PostgreSQL, MySQL, MSSQL
-// and Oracle formatters reject names that do not match a conservative
-// identifier regex and escape the result using the vendor-specific quoting
-// scheme. Struct-based operations derive identifiers from `db:"..."` struct
-// tags and the [Values] map keys; those tags and keys must be static strings
-// chosen by the developer, not values derived from external input.
+// [QueryFormatter]. The standard formatter and all driver formatters
+// (PostgreSQL, MySQL, MSSQL, SQLite, and Oracle) reject names that do not
+// match a conservative identifier regex and escape the result using the
+// vendor-specific quoting scheme. Struct-based operations derive identifiers
+// from `db:"..."` struct tags and the [Values] map keys; those tags and keys
+// must be static strings chosen by the developer, not values derived from
+// external input.
 //
 // The whereCondition parameter of Update and UpdateReturning is the
 // boolean expression that follows the WHERE keyword. It must NOT include

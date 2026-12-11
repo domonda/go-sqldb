@@ -2,13 +2,49 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/domonda/go-sqldb.svg)](https://pkg.go.dev/github.com/domonda/go-sqldb) [![Go Report Card](https://goreportcard.com/badge/github.com/domonda/go-sqldb)](https://goreportcard.com/report/github.com/domonda/go-sqldb) [![Go](https://github.com/domonda/go-sqldb/actions/workflows/go.yml/badge.svg)](https://github.com/domonda/go-sqldb/actions/workflows/go.yml) [![Go version](https://img.shields.io/github/go-mod/go-version/domonda/go-sqldb)](https://github.com/domonda/go-sqldb) [![license](https://img.shields.io/badge/license-MIT-red.svg?style=flat)](https://github.com/domonda/go-sqldb/blob/master/LICENSE)
 
+**go-sqldb** is a driver-agnostic SQL database library for Go (1.26+) that pairs raw SQL with reflection-based struct mapping, context-carried transactions, portable error mapping, and native schema introspection across PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, and Oracle.
+
+## Installation
+
+Install the core module together with the driver module(s) you need:
+
+```bash
+go get github.com/domonda/go-sqldb
+go get github.com/domonda/go-sqldb/pqconn     # PostgreSQL
+go get github.com/domonda/go-sqldb/mysqlconn  # MySQL / MariaDB
+go get github.com/domonda/go-sqldb/mssqlconn  # Microsoft SQL Server
+go get github.com/domonda/go-sqldb/sqliteconn # SQLite
+go get github.com/domonda/go-sqldb/oraconn    # Oracle Database
+```
+
 ## Table of contents
 
 - [Philosophy](#philosophy)
-- [Security model](#security-model)
-  - [Redacting secret arguments in logs and errors](#redacting-secret-arguments-in-logs-and-errors)
 - [Database drivers](#database-drivers)
   - [Feature matrix](#feature-matrix)
+- [Usage](#usage)
+  - [Creating a connection](#creating-a-connection)
+  - [Struct field mapping](#struct-field-mapping)
+  - [Column and struct field mismatch behavior](#column-and-struct-field-mismatch-behavior)
+  - [Type wrappers](#type-wrappers)
+  - [Exec and ExecRowsAffected](#exec-and-execrowsaffected)
+  - [Querying a single row](#querying-a-single-row)
+  - [Querying a single row by primary key](#querying-a-single-row-by-primary-key)
+  - [Querying multiple rows](#querying-multiple-rows)
+  - [Capping multi-row queries with `ContextWithMaxNumRows`](#capping-multi-row-queries-with-contextwithmaxnumrows)
+  - [Per-row callbacks (`QueryCallback`, `QueryStructCallback`)](#per-row-callbacks-querycallback-querystructcallback)
+  - [Insert](#insert)
+  - [Update](#update)
+  - [Upsert](#upsert)
+  - [Delete](#delete)
+  - [Query options](#query-options)
+  - [Transactions](#transactions)
+  - [Prepared statements](#prepared-statements)
+  - [LISTEN/NOTIFY (PostgreSQL)](#listennotify-postgresql)
+  - [Pinned connections (session-scoped state)](#pinned-connections-session-scoped-state)
+- [Security model](#security-model)
+  - [Raw SQL fragments](#raw-sql-fragments)
+  - [Redacting secret arguments in logs and errors](#redacting-secret-arguments-in-logs-and-errors)
 - [Query builders](#query-builders)
   - [`QueryBuilder` — standard SQL](#querybuilder--standard-sql)
   - [`UpsertQueryBuilder` — driver-specific upsert](#upsertquerybuilder--driver-specific-upsert)
@@ -16,334 +52,96 @@
   - [Configuring the query builder](#configuring-the-query-builder)
 - [Generic errors](#generic-errors)
   - [Error mapping matrix](#error-mapping-matrix)
-- [Usage](#usage)
-  - [Creating a connection](#creating-a-connection)
-  - [Struct field mapping](#struct-field-mapping)
-  - [Column and struct field mismatch behavior](#column-and-struct-field-mismatch-behavior)
-  - [Type wrappers](#type-wrappers)
-  - [Exec](#exec)
-  - [ExecRowsAffected](#execrowsaffected)
-  - [Querying a single row](#querying-a-single-row)
-  - [Querying a single row by primary key](#querying-a-single-row-by-primary-key)
-  - [Querying multiple rows](#querying-multiple-rows)
-  - [Capping multi-row queries with `ContextWithMaxNumRows`](#capping-multi-row-queries-with-contextwithmaxnumrows)
-  - [QueryCallback for per-row processing](#querycallback-for-per-row-processing)
-  - [Insert](#insert)
-  - [Update](#update)
-  - [Upsert](#upsert)
-  - [Transactions](#transactions)
-  - [Prepared statements](#prepared-statements)
-  - [LISTEN/NOTIFY (PostgreSQL)](#listennotify-postgresql)
-  - [Pinned connections (session-scoped state)](#pinned-connections-session-scoped-state)
-  - [Query options](#query-options)
-- [Low-level API](#low-level-api)
 - [Schema introspection](#schema-introspection)
-- [Internal caching](#internal-caching)
-- [Performance optimizations](#performance-optimizations)
-  - [Struct reflection caching](#struct-reflection-caching)
+- [Low-level API](#low-level-api)
+- [Internal caching and performance](#internal-caching-and-performance)
+  - [Struct reflection and query caching](#struct-reflection-and-query-caching)
   - [Batch insert optimization (`InsertRowStructs`)](#batch-insert-optimization-insertrowstructs)
-  - [Batch update and delete optimization (`UpdateRowStructs`, `DeleteRowStructs`)](#batch-update-and-delete-optimization-updaterowstructs-deleterowstructs)
+  - [Batch update, upsert, and delete (`UpdateRowStructs`, `UpsertRowStructs`, `DeleteRowStructs`)](#batch-update-upsert-and-delete-updaterowstructs-upsertrowstructs-deleterowstructs)
   - [Transaction nesting avoidance](#transaction-nesting-avoidance)
 - [Testing](#testing)
   - [MockConn for unit tests](#mockconn-for-unit-tests)
   - [Integration tests](#integration-tests)
-    - [Shared test suite (`conntest`)](#shared-test-suite-conntest)
+  - [Shared test suite (`conntest`)](#shared-test-suite-conntest)
 - [History](#history)
 - [Versioning](#versioning)
 - [License](#license)
 
+---
+
 ## Philosophy
 
-* Use reflection to map db rows to structs, but not as full blown ORM that replaces SQL queries (just as much ORM to increase productivity but not alienate developers who like the full power of SQL)
-* Transactions are run in callback functions that can be nested
-* Driver-agnostic: write code against a common `Connection` interface, swap database drivers without changing business logic
-* Store the db connection and transactions in `context.Context` to pass them down into nested functions transparently
+- **SQL-first struct mapping**: Use reflection to map database rows to and from Go structs without hiding SQL behind a heavy ORM.
+- **Composable transactions**: Run transactions inside callback functions that compose and nest cleanly.
+- **Driver-agnostic**: Program against the common `Connection` interface and swap database drivers without rewriting business logic.
+- **Context-carried state**: Pass connections and active transactions down call chains via `context.Context` using the [`db`](db/README.md) package.
 
-## Security model
-
-This package follows the same security model as Go's `database/sql`: the query
-string is trusted SQL source written by the developer, and the separately passed
-arguments are untrusted data sent through driver placeholders.
-
-Several functions accept additional **raw SQL fragments** alongside the data
-arguments. They are concatenated into the generated SQL verbatim and are
-**never** parameterized or validated. They MUST be static SQL written by the
-developer and MUST NOT contain data that originated outside the program (HTTP
-request body, query string, headers, JSON payload, filename, externally
-populated database content, etc.).
-
-| Parameter        | Functions                                                                                            | Meaning                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `query`          | `QueryRow*`, `Exec*`                                                                                 | Full SQL statement                                                                 |
-| `whereCondition` | `StdQueryBuilder.Update`, `StdReturningQueryBuilder.UpdateReturning`, `Update`, `UpdateReturningRow*` | Boolean expression after `WHERE`. Do **not** include the `WHERE` keyword.          |
-| `returningColumns` | `InsertReturning`, `UpdateReturning*`, `StdReturningQueryBuilder.*`                                | Column or expression list after `RETURNING`. Do **not** include the keyword.       |
-| `conflictTarget` | `InsertUnique`, `InsertUniqueRowStruct`, `UpsertQueryBuilder.InsertUnique`                         | Comma-separated list of columns identifying the uniqueness target. Name keeps PostgreSQL terminology, but each driver translates it into its own vendor syntax (PG/SQLite `ON CONFLICT`, MySQL `ON DUPLICATE KEY UPDATE`, MSSQL/Oracle `MERGE`). Do **not** include any of those keywords. |
-
-Pass external input through the variadic `args` (or `whereArgs`) slice using the
-driver's placeholder syntax (`$1, $2, ...` for PostgreSQL, `?1, ?2, ...` for
-SQLite, `?` for MySQL, `@p1, @p2, ...` for SQL Server, `:1, :2, ...` for Oracle).
-
-**SAFE:**
-
-```go
-err := db.Update(ctx, "public.user",
-    db.Values{"name": newName},
-    "id = $1 AND tenant_id = $2",
-    userID, tenantID,
-)
-```
-
-**UNSAFE — DO NOT DO THIS:**
-
-```go
-// SQL injection: filter is attacker-controlled
-err := db.Update(ctx, "public.user",
-    db.Values{"name": newName},
-    filter,
-)
-```
-
-Identifier parameters (table and column names) are validated by the
-`QueryFormatter`. All driver formatters (standard, PostgreSQL, MySQL, MSSQL,
-SQLite, Oracle) reject names that do not match a conservative identifier
-regex and escape the result using the vendor-specific quoting scheme.
-`Values` map keys and `db:"..."` struct tags become column identifiers and
-must therefore also be static strings chosen by the developer, not values
-derived from external input.
-
-### Redacting secret arguments in logs and errors
-
-Query arguments flow into the result of `FormatQuery` whenever an
-error is wrapped via `WrapErrorWithQuery`. Anything that ends up in
-the error string can land in logs. Two layers are provided so secret
-arguments (passwords, API keys, tokens, PII) never appear there.
-
-**`KeepSecret` (recommended, per-argument):** wrap individual args.
-`FormatValue` substitutes a redacted string instead of the value, so
-the protection holds in every code path that formats queries,
-including inside `db.Transaction(...)` and across driver wrappers:
-
-```go
-err := db.Exec(ctx,
-    /*sql*/ `UPDATE public.user SET password_hash = $1 WHERE id = $2`,
-    sqldb.KeepSecret(passwordHash), // $1
-    userID,                          // $2
-)
-// error message: ... from query: UPDATE public.user
-//                 SET password_hash = '***REDACTED***' WHERE id = '...'
-```
-
-A `KeepSecret`-wrapped value still passes through `driver.Valuer` /
-`sql.Scanner` to the driver, so the database sees the real value.
-
-`sqldb.Secret` currently shares the same interface shape as
-[`errs.Secret`][go-errs-secret] from
-[github.com/domonda/go-errs](https://github.com/domonda/go-errs) — both
-expose `Secret() any` plus a redacted `String()`, so a value produced by
-`sqldb.KeepSecret` is currently compatible anywhere `errs.Secret` is
-expected (error messages, pretty-printed call stacks). go-sqldb does not
-import go-errs, so this compatibility is by convention rather than
-compile-checked. `errs.KeepSecret` values do not implement
-`driver.Valuer` / `sql.Scanner` and so cannot be passed directly as
-query arguments; use `sqldb.KeepSecret` for that.
-
-[go-errs-secret]: https://pkg.go.dev/github.com/domonda/go-errs#Secret
-
-**`ConnectionWithoutPlaceholderSubstitution` (connection-wide):** wrap
-the whole connection so placeholders stay literal in formatted output.
-Use when the same connection always carries secret args and you want
-belt-and-braces coverage. The wrapper persists across `Connection.Begin`,
-so transactions started from it inherit the no-substitution behaviour.
-
-```go
-conn := pqconn.MustOpen(cfg)
-db.SetConn(sqldb.ConnectionWithoutPlaceholderSubstitution(conn))
-// errors now read: ... from query: UPDATE public.user
-//                  SET password_hash = $1 WHERE id = $2
-```
-
-`KeepSecret` is the primary defense and works without any setup; the
-wrapper is defense-in-depth for connections that may carry secret args.
-Implementing a custom `QueryFormatter` must include
-`SubstitutePlaceholders(query, args) (string, error)` — the shared
-helper `sqldb.SubstitutePlaceholders(f, query, args)` covers the
-standard case, and `StdQueryFormatter.DisableSubstitutePlaceholders`
-toggles it off without writing a wrapper.
+---
 
 ## Database drivers
 
-| Database   | Package                                                                          | Underlying driver                                                                              |
-| ---------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| PostgreSQL    | [pqconn](https://pkg.go.dev/github.com/domonda/go-sqldb/pqconn)                 | [github.com/lib/pq](https://github.com/lib/pq)                                                |
-| MySQL/MariaDB | [mysqlconn](https://pkg.go.dev/github.com/domonda/go-sqldb/mysqlconn)           | [github.com/go-sql-driver/mysql](https://github.com/go-sql-driver/mysql)                      |
-| MS SQL Server | [mssqlconn](https://pkg.go.dev/github.com/domonda/go-sqldb/mssqlconn)           | [github.com/microsoft/go-mssqldb](https://github.com/microsoft/go-mssqldb)                    |
-| SQLite        | [sqliteconn](https://pkg.go.dev/github.com/domonda/go-sqldb/sqliteconn)         | [zombiezen.com/go/sqlite](https://pkg.go.dev/zombiezen.com/go/sqlite)                          |
-| Oracle        | [oraconn](https://pkg.go.dev/github.com/domonda/go-sqldb/oraconn)               | [github.com/sijms/go-ora/v2](https://github.com/sijms/go-ora)                                 |
+Each driver lives in its own Go module so applications only pull in the database driver they actually use.
 
+| Database      | Package                                                                   | Documentation                                | Underlying driver                                                          |
+| ------------- | ------------------------------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
+| PostgreSQL    | [`pqconn`](https://pkg.go.dev/github.com/domonda/go-sqldb/pqconn)         | [pqconn/README.md](pqconn/README.md)         | [github.com/lib/pq](https://github.com/lib/pq)                             |
+| MySQL/MariaDB | [`mysqlconn`](https://pkg.go.dev/github.com/domonda/go-sqldb/mysqlconn)   | [mysqlconn/README.md](mysqlconn/README.md)   | [github.com/go-sql-driver/mysql](https://github.com/go-sql-driver/mysql)   |
+| MS SQL Server | [`mssqlconn`](https://pkg.go.dev/github.com/domonda/go-sqldb/mssqlconn)   | [mssqlconn/README.md](mssqlconn/README.md)   | [github.com/microsoft/go-mssqldb](https://github.com/microsoft/go-mssqldb) |
+| SQLite        | [`sqliteconn`](https://pkg.go.dev/github.com/domonda/go-sqldb/sqliteconn) | [sqliteconn/README.md](sqliteconn/README.md) | [zombiezen.com/go/sqlite](https://pkg.go.dev/zombiezen.com/go/sqlite)      |
+| Oracle        | [`oraconn`](https://pkg.go.dev/github.com/domonda/go-sqldb/oraconn)       | [oraconn/README.md](oraconn/README.md)       | [github.com/sijms/go-ora/v2](https://github.com/sijms/go-ora)              |
 
 ### Feature matrix
 
-| Feature                       | pqconn              | mysqlconn           | mssqlconn           | sqliteconn          | oraconn             |
-| ----------------------------- | ------------------- | ------------------- | ------------------- | ------------------- | ------------------- |
-| Underlying driver             | lib/pq              | go-sql-driver/mysql | go-mssqldb          | zombiezen.com/sqlite| go-ora/v2           |
-| Placeholder style             | `$1`, `$2`, …       | `?`, `?`, …         | `@p1`, `@p2`, …     | `?1`, `?2`, …       | `:1`, `:2`, …       |
-| Max query arguments           | 65 535              | 65 535              | 2 100               | 32 766              | 65 535              |
-| Identifier quoting            | `"double quotes"`   | `` `backticks` ``   | `[brackets]`        | `"double quotes"`   | `"double quotes"`   |
-| Default isolation level       | Read Committed      | Repeatable Read     | Read Committed      | Serializable        | Read Committed      |
-| `Connection`                  | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `ListenerConnection`          | yes                 | —                   | —                   | —                   | —                   |
-| `ConnPinner`                  | yes                 | yes                 | yes                 | —                   | yes                 |
-| Transactions                  | yes                 | yes                 | yes                 | yes                 | yes                 |
-| Nested `Begin` uses savepoint | —                   | —                   | —                   | yes                 | —                   |
-| `db.TransactionSavepoint`     | yes                 | yes                 | yes                 | yes                 | yes                 |
-| Constraint error mapping      | yes                 | yes                 | yes                 | yes                 | yes                 |
-| Array column support          | yes                 | —                   | —                   | —                   | —                   |
-| JSON column type              | `json`, `jsonb`     | `json`              | —                   | `json`, `jsonb`     | `json`              |
-| Prepared statements           | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `ExecRowsAffected`            | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `QueryBuilder`                | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `UpsertQueryBuilder`          | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `ReturningQueryBuilder`       | yes                 | —                   | —                   | yes                 | —                   |
-| `Information.Schemas`         | yes (`pg_namespace`) | yes (databases)    | yes (`sys.schemas`) | attached DBs        | yes (`all_users`)   |
-| `Information.CurrentSchema`   | yes                 | yes                 | yes                 | always `main`       | yes                 |
-| `Information.Tables`/`TableExists` | yes            | yes                 | yes                 | yes                 | yes                 |
-| `Information.Views`/`ViewExists`   | yes            | yes                 | yes                 | yes                 | yes                 |
-| `Information.Columns`/`ColumnExists` | yes          | yes                 | yes                 | yes (`PRAGMA`)      | yes                 |
-| `Information.PrimaryKey`      | yes                 | yes                 | yes                 | yes                 | yes                 |
-| `Information.ForeignKeys`     | yes                 | yes                 | yes                 | yes (caveats below) | yes (`OnUpdate` always `NO ACTION`) |
-| `Information.Routines`/`RoutineExists` | yes (overloads as separate entries) | yes | yes | — (`ErrUnsupported`) | yes (top-level only) |
+| Feature                                  | `pqconn`                            | `mysqlconn`           | `mssqlconn`         | `sqliteconn`                                               | `oraconn`                           |
+| ---------------------------------------- | ----------------------------------- | --------------------- | ------------------- | ---------------------------------------------------------- | ----------------------------------- |
+| Underlying driver                        | `lib/pq`                            | `go-sql-driver/mysql` | `go-mssqldb`        | `zombiezen.com/go/sqlite`                                  | `go-ora/v2`                         |
+| Placeholder style                        | `$1`, `$2`, …                       | `?`, `?`, …           | `@p1`, `@p2`, …     | `?1`, `?2`, …                                              | `:1`, `:2`, …                       |
+| Max query arguments                      | 65,535                              | 65,535                | 2,100               | 32,766                                                     | 65,535                              |
+| Identifier quoting                       | `"double quotes"`                   | `` `backticks` ``     | `[brackets]`        | `"double quotes"`                                          | `"double quotes"`                   |
+| Default isolation level                  | Read Committed                      | Repeatable Read       | Read Committed      | Serializable                                               | Read Committed                      |
+| `Connection`                             | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `ListenerConnection`                     | yes                                 | —                     | —                   | —                                                          | —                                   |
+| `ConnPinner`                             | yes                                 | yes                   | yes                 | —                                                          | yes                                 |
+| Transactions                             | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| Nested `Begin` uses savepoint            | —                                   | —                     | —                   | yes                                                        | —                                   |
+| `db.TransactionSavepoint`                | yes                                 | yes                   | —                   | yes                                                        | —                                   |
+| Constraint error mapping                 | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| Array column support                     | yes                                 | —                     | —                   | —                                                          | —                                   |
+| JSON column type                         | `json`, `jsonb`                     | `json`                | —                   | `json`, `jsonb`                                            | `json`                              |
+| Prepared statements                      | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `ExecRowsAffected`                       | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `QueryBuilder`                           | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `UpsertQueryBuilder`                     | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `ReturningQueryBuilder`                  | yes                                 | —                     | —                   | yes                                                        | —                                   |
+| `Information.Schemas`                    | yes (`pg_namespace`)                | yes (databases)       | yes (`sys.schemas`) | attached DBs                                               | yes (`ALL_USERS`)                   |
+| `Information.CurrentSchema`              | yes                                 | yes                   | yes                 | always `main`                                              | yes                                 |
+| `Information.Tables` / `TableExists`     | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `Information.Views` / `ViewExists`       | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `Information.Columns` / `ColumnExists`   | yes                                 | yes                   | yes                 | yes (`PRAGMA`)                                             | yes                                 |
+| `Information.PrimaryKey`                 | yes                                 | yes                   | yes                 | yes                                                        | yes                                 |
+| `Information.ForeignKeys`                | yes                                 | yes                   | yes                 | yes ([caveats](sqliteconn/README.md#schema-introspection)) | yes (`OnUpdate` always `NO ACTION`) |
+| `Information.Routines` / `RoutineExists` | yes (overloads as separate entries) | yes                   | yes                 | — (`ErrUnsupported`)                                       | yes (top-level only)                |
 
 **Notes:**
-- **Nested `Begin` uses savepoint**: Only `sqliteconn` converts nested `Begin` calls into SQL `SAVEPOINT` / `RELEASE` commands. All other real drivers start a new independent transaction on the underlying connection.
-- **`db.TransactionSavepoint`**: Works with any driver by issuing raw `SAVEPOINT` SQL within an existing transaction (see [Transactions](#transactions)).
-- **MockConn**: In-memory mock for unit testing without a running database. Supports configurable query results, exec callbacks, and records all queries and execs for inspection.
-- **ErrConn**: Dummy connection where every method except `Close` returns a stored error. Useful for testing error-handling paths.
 
-**`Information` per-driver details:** each driver's README documents its catalog source and the full set of caveats — see the [Schema introspection](#schema-introspection) section below for the entry points.
+- **Nested `Begin` uses savepoint**: Only `sqliteconn` turns nested `Begin` calls into SQL `SAVEPOINT` / `RELEASE` commands. All other real drivers open a separate transaction on the underlying pool.
+- **`db.TransactionSavepoint`**: Issues standard SQL `SAVEPOINT` / `ROLLBACK TO` / `RELEASE SAVEPOINT` statements inside an active transaction (supported on PostgreSQL, MySQL/MariaDB, and SQLite; SQL Server uses `SAVE TRANSACTION` and Oracle does not support `RELEASE SAVEPOINT`).
+- **`MockConn`**: In-memory mock for unit tests without a running database. Supports pre-registered results, custom callbacks, and full call recording.
+- **`ErrConn`**: Dummy connection whose methods (except `Close`) return a stored error. Useful for testing error-handling paths and as the uninitialized default in `db`.
 
-
-## Query builders
-
-Query generation is split into three interfaces to separate standard SQL from driver-specific syntax:
-
-### `QueryBuilder` — standard SQL
-
-Implemented by all drivers via `StdQueryBuilder`. Generates portable SQL for:
-- `SELECT * FROM ... WHERE pk = $1` (QueryRowWithPK)
-- `INSERT INTO ... VALUES(...)` (Insert, InsertRows)
-- `UPDATE ... SET ... WHERE ...` (Update, UpdateColumns)
-- `DELETE FROM ... WHERE ...` (Delete)
-
-`UpdateColumns` numbers placeholders sequentially: SET columns first, then WHERE (primary key) columns. MySQL and Oracle override `Update` to reorder arguments for their positional placeholder binding.
-
-### `UpsertQueryBuilder` — driver-specific upsert
-
-Not all databases use the same upsert syntax. Each driver provides its own implementation:
-
-| Driver     | Implementation             | Syntax                                                |
-| ---------- | -------------------------- | ----------------------------------------------------- |
-| PostgreSQL | `pqconn.QueryBuilder`      | `INSERT ... ON CONFLICT(...) DO UPDATE SET` / `DO NOTHING` |
-| SQLite     | `sqliteconn.QueryBuilder`  | Same as PostgreSQL                                    |
-| MySQL      | `mysqlconn.QueryBuilder`   | `INSERT ... ON DUPLICATE KEY UPDATE col=VALUES(col)` / `col = col` (no-op for InsertUnique) |
-| MSSQL      | `mssqlconn.QueryBuilder`   | `MERGE INTO ... USING ... WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...;` |
-| Oracle     | `oraconn.QueryBuilder`     | `MERGE INTO ... USING (SELECT ... FROM DUAL) ... WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...` |
-
-`InsertUnique` uses `ExecRowsAffected` to determine whether a row was inserted (1) or a conflict occurred (0). All drivers support this.
-
-### `ReturningQueryBuilder` — RETURNING clause
-
-Only PostgreSQL and SQLite support the `RETURNING` clause. `StdReturningQueryBuilder` extends `StdQueryBuilder` with:
-- `InsertReturning` — `INSERT ... RETURNING ...`
-- `UpdateReturning` — `UPDATE ... SET ... WHERE ... RETURNING ...`
-
-MySQL and MSSQL query builders do not implement this interface. Functions accepting `ReturningQueryBuilder` will not compile if passed a builder that lacks support.
-
-### Configuring the query builder
-
-The `db` package resolves the query builder in this order:
-1. Context-level override via `db.ContextWithQueryBuilder`
-2. The connection from `db.Conn(ctx)` if it implements `QueryBuilder`
-3. The global default set with `db.SetQueryBuilder`
-
-All driver connections implement `QueryBuilder` automatically, so `db.SetQueryBuilder` is typically not needed:
-
-| Connection   | Mechanism                           | `UpsertQueryBuilder` | `ReturningQueryBuilder` |
-| ------------ | ----------------------------------- | :---: | :---: |
-| `pqconn`     | embeds `pqconn.QueryBuilder`        | yes | yes |
-| `sqliteconn` | embeds `sqliteconn.QueryBuilder`    | yes | yes |
-| `mysqlconn`  | embeds `mysqlconn.QueryBuilder`     | yes | no |
-| `mssqlconn`  | embeds `mssqlconn.QueryBuilder`     | yes | no |
-| `oraconn`    | embeds `oraconn.QueryBuilder`       | yes | no |
-
-PostgreSQL and SQLite connections embed their driver-specific `QueryBuilder`, which extends `StdReturningQueryBuilder` with `ON CONFLICT` upsert syntax, so the connection itself satisfies all three interfaces. MySQL, MSSQL, and Oracle embed their driver-specific builder directly, providing `QueryBuilder` and `UpsertQueryBuilder` support — but not `ReturningQueryBuilder` (Oracle's `RETURNING ... INTO` syntax is incompatible with the row-returning interface).
-
-Driver-specific builders embed `StdQueryBuilder` and override only the methods that differ, so standard SQL operations work identically across all drivers.
-
-
-## Generic errors
-
-Each driver maps its database-specific errors to typed values defined in the root `sqldb` package:
-
-| Type                              | Field        | Description                                   |
-| --------------------------------- | ------------ | --------------------------------------------- |
-| `ErrIntegrityConstraintViolation` | `Constraint` | Base type for all constraint violations       |
-| `ErrNotNullViolation`             | `Constraint` | NULL inserted into a NOT NULL column          |
-| `ErrUniqueViolation`              | `Constraint` | Duplicate value for a unique key              |
-| `ErrForeignKeyViolation`          | `Constraint` | Referential integrity violation               |
-| `ErrCheckViolation`               | `Constraint` | CHECK constraint violated                     |
-| `ErrRestrictViolation`            | `Constraint` | RESTRICT constraint violated (PostgreSQL)     |
-| `ErrExclusionViolation`           | `Constraint` | Exclusion constraint violated (PostgreSQL)    |
-| `ErrDeadlock`                     | —            | Deadlock detected between transactions        |
-| `ErrSerializationFailure`         | —            | Transaction serialization conflict (retry)    |
-| `ErrRaisedException`              | `Message`    | User-defined exception (RAISE/SIGNAL/THROW)   |
-
-All specific types unwrap to `ErrIntegrityConstraintViolation`, so `errors.As` traverses the chain and matches any subtype:
-
-```go
-// catch any constraint violation and read the constraint name
-var cv sqldb.ErrIntegrityConstraintViolation
-if errors.As(err, &cv) {
-    fmt.Println("constraint violated:", cv.Constraint)
-}
-
-// catch a specific violation type
-var uv sqldb.ErrUniqueViolation
-if errors.As(err, &uv) {
-    fmt.Println("unique constraint violated:", uv.Constraint)
-}
-```
-
-### Error mapping matrix
-
-| Error type                        | pqconn | mysqlconn | mssqlconn | sqliteconn | oraconn |
-| --------------------------------- | ------ | --------- | --------- | ---------- | ------- |
-| `ErrIntegrityConstraintViolation` | yes    | —         | —         | yes        | —       |
-| `ErrNotNullViolation`             | yes    | yes       | yes       | yes        | yes     |
-| `ErrUniqueViolation`              | yes    | yes       | yes       | yes        | yes     |
-| `ErrForeignKeyViolation`          | yes    | yes       | yes       | yes        | yes     |
-| `ErrCheckViolation`               | yes    | yes       | yes       | yes        | yes     |
-| `ErrRestrictViolation`            | yes    | —         | —         | —          | —       |
-| `ErrExclusionViolation`           | yes    | —         | —         | —          | —       |
-| `ErrDeadlock`                     | yes    | yes       | yes       | —          | yes     |
-| `ErrSerializationFailure`         | yes    | —         | —         | —          | yes     |
-| `ErrRaisedException`              | yes    | yes       | yes       | —          | yes     |
-
-Driver packages also expose driver-specific helper functions (e.g. `pqconn.IsUniqueViolation`) for error conditions that have no generic `sqldb` type, such as query cancellations or text-representation errors. See each driver's README for the full list.
-
+---
 
 ## Usage
 
-The recommended way to use this library is through the [github.com/domonda/go-sqldb/db](https://pkg.go.dev/github.com/domonda/go-sqldb/db)
-package. Every function just takes a `ctx` and the `db` package retrieves the right connection automatically:
-first from the context (e.g. a transaction injected by `db.Transaction`), then falling back to the global connection set with `db.SetConn`.
+The recommended entry point is [`github.com/domonda/go-sqldb/db`](https://pkg.go.dev/github.com/domonda/go-sqldb/db). Every function takes `ctx context.Context` first and resolves the connection automatically: first from `ctx` (such as a transaction injected by `db.Transaction` or a mock injected by `db.ContextWithConn`), falling back to the global connection set with `db.SetConn`.
 
-See the [db package README](db/README.md) for a complete function reference and usage patterns.
+See the [`db` package README](db/README.md) for the complete function reference.
 
 ### Creating a connection
 
 ```go
 config := &sqldb.Config{
-    Driver:   "postgres",
+    Driver:   pqconn.Driver, // "postgres"
     Host:     "localhost",
     User:     "postgres",
     Database: "demo",
@@ -362,96 +160,87 @@ db.SetConn(conn)
 
 ### Struct field mapping
 
-The default `StructReflector` maps struct fields to database columns using the `db` struct tag:
+The default `StructReflector` maps exported struct fields to database columns via the `db` struct tag:
 
 ```go
 type User struct {
-    ID    uu.ID  `db:"id,primarykey"`
-    Email string `db:"email"`
-    Name  string `db:"name"`
-    // Field with tag "-" will be ignored
-    Internal string `db:"-"`
+    ID       uu.ID  `db:"id,primarykey"`
+    Email    string `db:"email"`
+    Name     string `db:"name"`
+    Internal string `db:"-"` // ignored
 }
 ```
 
 Available tag options:
 
-| Tag                            | Meaning                                             |
-| ------------------------------ | --------------------------------------------------- |
-| `db:"column_name"`             | Map field to column                                 |
-| `db:"column_name,primarykey"`  | Mark as primary key (required for update and upsert)|
-| `db:"column_name,readonly"`    | Excluded from INSERT and UPDATE                     |
-| `db:"column_name,default"`     | Has a database default, can be ignored on INSERT    |
-| `db:"-"`                       | Ignore field entirely                               |
+| Tag                           | Meaning                                                           |
+| ----------------------------- | ----------------------------------------------------------------- |
+| `db:"column_name"`            | Map field to `column_name`                                        |
+| `db:"column_name,primarykey"` | Mark as primary key (required for update, upsert, delete)         |
+| `db:"column_name,readonly"`   | Excluded automatically from INSERT, UPDATE, and UPSERT            |
+| `db:"column_name,default"`    | Has a database default; can be skipped with `db.IgnoreHasDefault` |
+| `db:"-"`                      | Ignore field entirely                                             |
 
-For struct-based insert, update, and upsert operations the struct must embed `db.TableName`
-with a `db` tag to specify the target table:
+For struct-based CRUD operations (`QueryRowStruct`, `InsertRowStruct`, `UpdateRowStruct`, `UpsertRowStruct`, `DeleteRowStruct`), embed `db.TableName` with a `db` tag specifying the target table:
 
 ```go
 type User struct {
     db.TableName `db:"public.user"`
 
-    ID        uu.ID  `db:"id,primarykey,default"`
-    Email     string `db:"email"`
-    Name      string `db:"name"`
+    ID        uu.ID     `db:"id,primarykey,default"`
+    Email     string    `db:"email"`
+    Name      string    `db:"name"`
     CreatedAt time.Time `db:"created_at,readonly,default"`
 }
 ```
 
-You can customize the struct reflector globally or per context:
+To customize tag names or map untagged fields automatically, configure a `TaggedStructReflector` globally or per context:
 
 ```go
 reflector := &sqldb.TaggedStructReflector{
-    NameTag:          "col",           // Use "col" tag instead of "db"
-    Ignore:           "_ignore_",      // Ignore fields with this value
+    NameTag:          "col",              // Use "col" tag instead of "db"
+    Ignore:           "_ignore_",         // Ignore fields with this value
     PrimaryKey:       "pk",
     ReadOnly:         "readonly",
     Default:          "default",
-    UntaggedNameFunc: sqldb.ToSnakeCase, // Convert untagged fields to snake_case
+    UntaggedNameFunc: sqldb.ToSnakeCase,  // Convert untagged fields to snake_case
 }
 
 // Set globally
 db.SetStructReflector(reflector)
 
-// Or set per context
+// Or override per context
 ctx = db.ContextWithStructReflector(ctx, reflector)
 ```
 
 ### Column and struct field mismatch behavior
 
-When scanning query results into structs, the number of query result columns and mapped struct fields do not need to match exactly:
+By default, result columns and mapped struct fields do not need to match one-to-one:
 
-**Query returns fewer columns than the struct has mapped fields:**
-Struct fields with no corresponding result column are silently skipped and left unchanged. This means you can use `SELECT col1, col2 FROM ...` with a struct that maps ten columns — only the two selected columns will be scanned into, while the remaining fields retain whatever value they had before scanning.
+- **Fewer result columns than struct fields**: Unmatched struct fields are silently skipped and keep their existing values. You can run `SELECT col1, col2 FROM ...` into a 10-field struct and only `col1` and `col2` are populated.
+- **Extra result columns not mapped on the struct**: Unmapped columns are silently discarded, making `SELECT *` safe with partial structs.
 
-**Query returns columns not mapped to any struct field:**
-By default, unmapped result columns are silently discarded during scanning. This is convenient when using `SELECT *` with structs that don't cover every column.
-
-To catch this as an error instead, set `FailOnUnmappedColumns` to `true` on the `TaggedStructReflector`:
+To turn either mismatch into an error, enable strict flags on `TaggedStructReflector`:
 
 ```go
 reflector := sqldb.NewTaggedStructReflector()
-reflector.FailOnUnmappedColumns = true
+reflector.FailOnUnmappedColumns = true      // Error on query columns missing from struct
+reflector.FailOnUnmappedStructFields = true // Error on struct fields missing from query
 db.SetStructReflector(reflector)
 ```
 
-With `FailOnUnmappedColumns` enabled, scanning will return an error listing all result columns that have no corresponding struct field. This is useful for catching schema drift or accidental `SELECT *` queries that return unexpected columns.
-
-Similarly, `FailOnUnmappedStructFields` catches the reverse: struct fields that have no corresponding column in the query result. This is useful for catching incomplete `SELECT` queries that accidentally omit columns:
-
-```go
-reflector := sqldb.NewTaggedStructReflector()
-reflector.FailOnUnmappedStructFields = true
-db.SetStructReflector(reflector)
-```
-
-Both flags can be enabled together for strict bidirectional checking where every query result column must map to a struct field and every struct field must have a corresponding query result column.
+Enabling both flags enforces strict bidirectional matching between query results and Go structs.
 
 ### Type wrappers
 
-Type wrappers let you customize how Go types are serialized to and deserialized from database columns. A `TypeWrapper` implements two methods: `WrapAsScanner` for reading (returns an `sql.Scanner`) and `WrapAsValuer` for writing (returns a `driver.Valuer`). Each method returns nil if the wrapper does not handle the given type, allowing multiple wrappers to be composed.
+A `TypeWrapper` customizes how Go types are read from and written to database columns via two methods:
 
-Pass type wrappers to `NewTaggedStructReflector`:
+- `WrapAsScanner(val reflect.Value) sql.Scanner` — called when scanning into a struct field.
+- `WrapAsValuer(val reflect.Value) driver.Valuer` — called when extracting a struct field value for writing.
+
+Both return `nil` if the wrapper does not handle the field's type, allowing multiple wrappers to be composed in order.
+
+Register type wrappers when constructing a reflector or by setting `TypeWrappers`:
 
 ```go
 reflector := sqldb.NewTaggedStructReflector(
@@ -461,22 +250,15 @@ reflector := sqldb.NewTaggedStructReflector(
 db.SetStructReflector(reflector)
 ```
 
-Or set them on an existing reflector:
-
-```go
-reflector := sqldb.NewTaggedStructReflector()
-reflector.TypeWrappers = sqldb.TypeWrappers{sqldb.MailAddressTypeWrapper{}}
-```
-
 #### Built-in type wrappers
 
-| Type wrapper             | Handles                        | Scanner behavior                                          | Valuer behavior                  |
-| ------------------------ | ------------------------------ | --------------------------------------------------------- | -------------------------------- |
-| `MailAddressTypeWrapper`  | `mail.Address`, `*mail.Address` | Parses RFC 5322 address via `mail.ParseAddress`; NULL → zero/nil | `mail.Address.String()`; nil → NULL |
+| Type wrapper             | Handles                         | Scanner behavior                                                 | Valuer behavior                     |
+| ------------------------ | ------------------------------- | ---------------------------------------------------------------- | ----------------------------------- |
+| `MailAddressTypeWrapper` | `mail.Address`, `*mail.Address` | Parses RFC 5322 address via `mail.ParseAddress`; NULL → zero/nil | `mail.Address.String()`; nil → NULL |
 
 #### Driver-level wrapping
 
-Some type conversions are handled at the driver level rather than through `TypeWrapper`. For example, `pqconn` automatically wraps Go slices and arrays with `pq.Array()` for both query arguments and scan destinations, so PostgreSQL array columns work transparently without a type wrapper. This applies to all slices and arrays except `[]byte` (treated as a string) and types that already implement `driver.Valuer` or `sql.Scanner`.
+Some conversions are handled directly by the driver rather than `TypeWrapper`. For example, `pqconn` automatically wraps Go slices and arrays with `pq.Array()` for both query arguments and scan destinations, so PostgreSQL array columns work without a type wrapper. This applies to all slices and arrays except `[]byte` (which maps to strings/`bytea`) and types that already implement `driver.Valuer` or `sql.Scanner`.
 
 #### Implementing a custom type wrapper
 
@@ -487,7 +269,7 @@ func (moneyTypeWrapper) WrapAsScanner(val reflect.Value) sql.Scanner {
     if val.Type() != reflect.TypeFor[Money]() {
         return nil // not handled
     }
-    return &moneyScanner{ptr: val.Addr()}
+    return &moneyScanner{ptr: val.Addr().Interface().(*Money)}
 }
 
 func (moneyTypeWrapper) WrapAsValuer(val reflect.Value) driver.Valuer {
@@ -498,16 +280,12 @@ func (moneyTypeWrapper) WrapAsValuer(val reflect.Value) driver.Valuer {
 }
 ```
 
-### Exec
+### Exec and ExecRowsAffected
 
 ```go
-err = db.Exec(ctx, `DELETE FROM public.user WHERE id = $1`, userID)
-```
+err := db.Exec(ctx, `DELETE FROM public.user WHERE id = $1`, userID)
 
-### ExecRowsAffected
-
-```go
-n, err := db.ExecRowsAffected(ctx, 
+n, err := db.ExecRowsAffected(ctx,
     `UPDATE public.user SET name = $1 WHERE active = $2`,
     "Inactive", false,
 )
@@ -530,15 +308,15 @@ user, err = db.QueryRowAsOr(ctx, defaultUser,
     `SELECT * FROM public.user WHERE id = $1`, userID,
 )
 
-// Scan multiple scalar values with generics
-name, email, err := db.QueryRowAs2[string, *mail.Address](ctx,
+// Scan 2 to 5 scalar columns without defining a struct (QueryRowAs2 .. QueryRowAs5)
+name, email, err := db.QueryRowAs2[string, string](ctx,
     `SELECT name, email FROM public.user WHERE id = $1`, userID,
 )
 
 // Low-level: scan into individual variables
 var (
     name  string
-    email *mail.Address
+    email string
 )
 err = db.QueryRow(ctx,
     `SELECT name, email FROM public.user WHERE id = $1`, userID,
@@ -547,7 +325,7 @@ err = db.QueryRow(ctx,
 
 ### Querying a single row by primary key
 
-For structs with an embedded `db.TableName`, you can query by primary key directly:
+For structs that embed `db.TableName`:
 
 ```go
 user, err := db.QueryRowStruct[User](ctx, userID)
@@ -568,50 +346,34 @@ emails, err := db.QueryRowsAsSlice[string](ctx, `SELECT email FROM public.user`)
 
 ### Capping multi-row queries with `ContextWithMaxNumRows`
 
-Every multi-row slice returning function in the `db` package
-(`QueryRowsAsSlice`, `QueryRowsAsStrings`, `QueryRowsAsMapSlice`)
-honors an optional per-context row cap. Think of it as an application
-side safety net: set a generous but finite limit at a request or job
-boundary and a buggy query or an unexpectedly large result set cannot
-exhaust memory. It does not replace SQL level `LIMIT` clauses, which
-should still be used whenever the business logic actually wants a
-specific limit pushed down to the database.
+Every multi-row slice-returning function in `db` (`QueryRowsAsSlice`, `QueryRowsAsStrings`, `QueryRowsAsMapSlice`) honors an optional per-context row cap. Set a generous finite cap at a request or job boundary as an application-side safety net against unexpectedly huge result sets. (Keep using SQL `LIMIT` when business logic requires a specific limit.)
 
 ```go
-// Apply a 1000 row safety net for the whole request.
+// Apply a 1,000-row safety net for the whole request.
 ctx = db.ContextWithMaxNumRows(ctx, 1000)
 
 users, err := db.QueryRowsAsSlice[User](ctx, `SELECT * FROM public.user`)
 if err != nil {
     var capped db.ErrMaxNumRowsExceeded
     if errors.As(err, &capped) {
-        // users contains the first 1000 rows scanned before the cap was hit.
+        // users contains the first 1,000 rows scanned before the cap was hit.
         // Decide whether to consume the partial result or fail the operation.
     }
     return err
 }
 ```
 
-`maxNumRows` semantics:
+Row cap semantics:
 
-- `db.UnlimitedMaxNumRows` (the default, any negative integer) disables
-  the cap.
-- `0` is a deliberate hard cap that prevents any rows from being
-  returned. A non-empty query result returns an empty slice together
-  with `db.ErrMaxNumRowsExceeded`. An empty query result returns an
-  empty slice with no error because the cap was never exceeded.
-- A positive value `N` allows up to `N` rows to be scanned. If the
-  driver delivers an `(N+1)`th row, the query function stops, returns
-  the `N` rows already scanned, and wraps `db.ErrMaxNumRowsExceeded`
-  into the error chain. Use `errors.As` to recognize the sentinel and
-  decide whether to consume the partial result or fail.
+- **`db.UnlimitedMaxNumRows`** (default; any negative integer): disables the cap.
+- **`0`**: hard cap permitting no data rows. A non-empty result returns an empty slice and `db.ErrMaxNumRowsExceeded`; an empty result returns an empty slice and `nil`.
+- **Positive `N`**: scans up to `N` rows. If the driver yields an `(N+1)`th row, scanning stops and returns the `N` scanned rows alongside a wrapped `db.ErrMaxNumRowsExceeded`.
 
-The cap is stored as a context value, so it propagates through nested
-`Transaction` callbacks and any helper function that takes a
-`context.Context`. Wrapping a child context tightens or loosens the
-cap for a subtree of calls.
+The cap propagates through nested `Transaction` callbacks and helper functions. Wrap a child context with `ContextWithMaxNumRows` to tighten, loosen, or remove (`UnlimitedMaxNumRows`) the cap for a subtree.
 
-### QueryCallback for per-row processing
+### Per-row callbacks (`QueryCallback`, `QueryStructCallback`)
+
+Stream rows one by one without buffering the full result set in memory:
 
 ```go
 // Callback arguments are scanned from columns via reflection
@@ -646,7 +408,7 @@ err = db.QueryStructCallback[User](ctx,
 newUser := &User{Name: "Alice", Email: "alice@example.com"}
 err = db.InsertRowStruct(ctx, newUser)
 
-// Ignore columns with database defaults
+// Skip columns with database defaults
 err = db.InsertRowStruct(ctx, newUser, db.IgnoreColumns("id", "created_at"))
 
 // Insert using a values map
@@ -655,7 +417,7 @@ err = db.Insert(ctx, "public.user", db.Values{
     "email": "erik@example.com",
 })
 
-// Insert with RETURNING clause
+// Insert with RETURNING clause (PostgreSQL and SQLite)
 var id uu.ID
 err = db.InsertReturning(ctx, "public.user", db.Values{
     "name":  "Erik Unger",
@@ -663,15 +425,13 @@ err = db.InsertReturning(ctx, "public.user", db.Values{
 }, "id").Scan(&id)
 
 // Insert or do nothing on conflict.
-// The conflictTarget argument is just the conflict target (column list);
-// the builder emits the surrounding `ON CONFLICT (...) DO NOTHING`
-// (or the vendor-equivalent on other drivers).
+// Pass only the column list for conflictTarget (no ON CONFLICT / MERGE keyword).
 inserted, err := db.InsertUnique(ctx, "public.user", db.Values{
     "email": "erik@example.com",
     "name":  "Erik Unger",
 }, "email")
 
-// Batch insert a slice of structs (uses a transaction + prepared statement)
+// Batch insert a slice of structs (multi-row INSERT; batches + transaction if exceeding MaxArgs)
 err = db.InsertRowStructs(ctx, users)
 ```
 
@@ -679,8 +439,7 @@ err = db.InsertRowStructs(ctx, users)
 
 ```go
 // Update with a values map and WHERE condition.
-// The whereCondition argument is the boolean expression that follows
-// the WHERE keyword and must NOT include the WHERE keyword itself.
+// Pass only the boolean expression for whereCondition (without the WHERE keyword).
 err = db.Update(ctx, "public.user", db.Values{"name": "New Name"},
     `id = $1`, userID,
 )
@@ -700,17 +459,48 @@ Insert or update on primary key conflict:
 // Upsert a struct
 err = db.UpsertRowStruct(ctx, &user)
 
-// Upsert ignoring certain columns
+// Upsert while skipping certain columns
 err = db.UpsertRowStruct(ctx, &user, db.IgnoreColumns("created_at"))
 
 // Batch upsert a slice of structs
 err = db.UpsertRowStructs(ctx, users)
 ```
 
+### Delete
+
+Delete rows matching a struct's primary key fields (returns a wrapped `sql.ErrNoRows` if no row was affected):
+
+```go
+// Delete a single struct row by primary key
+err = db.DeleteRowStruct(ctx, &user)
+
+// Batch delete a slice of structs (within a transaction using a prepared statement)
+err = db.DeleteRowStructs(ctx, users)
+```
+
+### Query options
+
+Control which struct fields are included in insert, update, and upsert operations:
+
+```go
+// Filter by column name (in both db and sqldb packages)
+db.InsertRowStruct(ctx, &user, db.IgnoreColumns("id", "created_at"))
+db.UpdateRowStruct(ctx, &user, db.OnlyColumns("name", "email"))
+
+// Built-in column filters (in both db and sqldb packages)
+db.IgnoreHasDefault // Ignore columns with the "default" tag option
+db.IgnorePrimaryKey // Ignore primary key columns
+db.OnlyPrimaryKey   // Include only primary key columns
+db.IgnoreReadOnly   // Ignore read-only columns (applied automatically for insert/update/upsert)
+
+// Filter by Go struct field name (defined in the root sqldb package)
+db.InsertRowStruct(ctx, &user, sqldb.IgnoreStructFields("Internal"))
+db.UpdateRowStruct(ctx, &user, sqldb.OnlyStructFields("Name", "Email"))
+```
+
 ### Transactions
 
-Functions called within a transaction automatically use the transaction connection
-via `db.Conn(ctx)`, without needing to know whether they are inside a transaction or not.
+Functions called inside a transaction callback automatically receive the transaction connection via `db.Conn(ctx)`—they do not need to know whether they are running in a transaction.
 
 ```go
 func GetUserOrNil(ctx context.Context, userID uu.ID) (user *User, err error) {
@@ -738,7 +528,7 @@ func CreateOrUpdateUser(ctx context.Context, userID uu.ID) error {
 }
 ```
 
-Transaction variants:
+Transaction variants (each also has a `*Result[T]` variant returning `(T, error)`):
 
 ```go
 // With explicit options
@@ -750,11 +540,14 @@ err = db.TransactionReadOnly(ctx, func(ctx context.Context) error { ... })
 // Return a value from a transaction
 user, err := db.TransactionResult[User](ctx, func(ctx context.Context) (User, error) { ... })
 
-// Serialized with automatic retry on serialization failure
+// Serializable isolation with automatic retry on serialization failure
 err = db.SerializedTransaction(ctx, func(ctx context.Context) error { ... })
 
 // Savepoints for nested partial rollback
 err = db.TransactionSavepoint(ctx, func(ctx context.Context) error { ... })
+
+// Force a new independent transaction even when already inside one
+err = db.IsolatedTransaction(ctx, func(ctx context.Context) error { ... })
 
 // Skip the transaction (useful for debugging)
 err = db.DebugNoTransaction(ctx, func(ctx context.Context) error { ... })
@@ -763,7 +556,6 @@ err = db.DebugNoTransaction(ctx, func(ctx context.Context) error { ... })
 ### Prepared statements
 
 ```go
-// Prepared query statement
 queryUser, closeStmt, err := db.QueryRowAsStmt[User](ctx, `SELECT * FROM public.user WHERE id = $1`)
 if err != nil {
     return err
@@ -789,48 +581,39 @@ err = db.ListenOnChannel(ctx, "user_changes",
 err = db.UnlistenChannel(ctx, "user_changes")
 ```
 
-Calling `ListenOnChannel` multiple times for the same channel adds additional callbacks. `UnlistenChannel` removes all callbacks for the channel. Returns `errors.ErrUnsupported` if the connection does not implement `ListenerConnection`. The `pqconn` implementation automatically reconnects and resubscribes all channels after a connection drop.
+Calling `ListenOnChannel` multiple times for the same channel registers additional callbacks; callbacks run concurrently in separate goroutines and must be concurrency-safe. `UnlistenChannel` removes all callbacks for that channel. On connections that do not implement `ListenerConnection`, `ListenOnChannel` and `UnlistenChannel` return an error wrapping `errors.ErrUnsupported`. The `pqconn` listener automatically reconnects and resubscribes all channels after a connection drop.
 
 ### Pinned connections (session-scoped state)
 
-Some database state lives on a single backend session rather than on the
-logical connection: PostgreSQL session-level advisory locks
-(`pg_advisory_lock`), `SET SESSION` settings, temporary tables, and prepared
-server-side state all die with the session that created them. A pooled
-`*sql.DB` is the wrong tool here — `database/sql` may run consecutive queries on
-different physical sessions and may reap idle ones (`ConnMaxLifetime` /
-`ConnMaxIdleTime`).
+Session-scoped state—PostgreSQL advisory locks (`pg_advisory_lock`), `SET SESSION` settings, temporary tables, or server-side session variables—lives on a single backend session. A pooled `*sql.DB` cannot preserve this state because consecutive statements may run on different sessions and idle sessions can be reaped by `ConnMaxLifetime` / `ConnMaxIdleTime`.
 
-`ConnPinner` is an optional interface that checks out one dedicated session and
-pins it for the lifetime of the returned `Connection`. Every query runs on the
-same underlying `*sql.Conn`, checked-out sessions are never reaped, and `Close`
-returns the session to the pool. The `pqconn`, `mysqlconn`, `mssqlconn`, and
-`oraconn` drivers implement it; `sqliteconn` does not, as it has no connection
-pool (its single connection is already one fixed session).
+`ConnPinner` checks out one dedicated `*sql.Conn` and pins it for the lifetime of the returned `PinnedConnection`:
 
-The idiomatic way to use it from the `db` package is `db.PinnedConn`, which pins
-the context connection for the duration of a callback so every `db.*` call
-inside runs on the same session, then returns it to the pool (even on panic):
+- Every statement runs on the same backend session, and `database/sql` does not reap checked-out sessions.
+- `Close` returns the session to the pool (without closing the underlying `*sql.DB`).
+- Implemented by `pqconn`, `mysqlconn`, `mssqlconn`, and `oraconn`. Not implemented by `sqliteconn` (which has no pool—its single connection is already one fixed session).
+
+With the `db` package, use `db.PinnedConn` (or `db.PinnedConnResult[T]` to return a value). The session is returned to the pool when the callback exits, even on panic:
 
 ```go
 err := db.PinnedConn(ctx, func(ctx context.Context) error {
     if err := db.Exec(ctx, /*sql*/ `SELECT pg_advisory_lock($1)`, lockID); err != nil {
         return err
     }
-    defer db.Exec(ctx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
-    // ... work that relies on the advisory lock, all on the pinned session ...
+    defer func() {
+        // Use a non-canceled context so the session lock is released even if ctx was canceled.
+        unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+        defer cancel()
+        _ = db.Exec(unlockCtx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+    }()
+    // ... work on the pinned session; a nested db.Transaction inherits it ...
     return nil
 })
 ```
 
-`db.PinnedConnResult[T]` is the same with a returned value. If the context
-connection is already within a transaction, the callback runs on the
-transaction's own session unchanged (a transaction is already bound to one
-session).
+If `ctx` already holds an active transaction or an already-pinned connection, `db.PinnedConn` passes `ctx` through unchanged.
 
-For lower-level use, `sqldb.PinConn(ctx, conn)` returns a pinned `Connection`
-that the caller must `Close`, or you can type-assert to `ConnPinner` directly
-(the same pattern as `UpsertQueryBuilder` / `ReturningQueryBuilder`):
+For lower-level use—or when the pinned session must outlive a single callback—call `sqldb.PinConn(ctx, conn)`:
 
 ```go
 pinned, err := sqldb.PinConn(ctx, conn) // wraps errors.ErrUnsupported if unsupported
@@ -842,208 +625,332 @@ defer pinned.Close() // returns the session to the pool
 if err := pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_lock($1)`, lockID); err != nil {
     return err
 }
-defer pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
-// ... work that relies on the advisory lock ...
+defer func() {
+    unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
+    _ = pinned.Exec(unlockCtx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+}()
+// ... work relying on the advisory lock ...
 ```
 
-A pinned `Connection` is not itself a transaction (`Commit` / `Rollback` return
-`ErrNotWithinTransaction`), but `Begin` starts a real transaction on the same
-pinned session, so transactions inherit the session-scoped state. A transaction
-is deliberately **not** a `ConnPinner` — it is already bound to one session, so
-`sqldb.PinConn` on a transaction returns `ErrWithinTransaction` rather than
-checking out an unrelated pool session.
+A `PinnedConnection` is not itself a transaction (`Commit` and `Rollback` return `ErrNotWithinTransaction`), but `Begin` starts a real transaction on that pinned session so it inherits the session state. Transactions deliberately do **not** implement `ConnPinner`, so `sqldb.PinConn` on an active transaction returns `ErrWithinTransaction` instead of checking out an unrelated pool session.
 
-### Query options
+---
 
-Filter which struct fields are included in insert, update, and upsert operations:
+## Security model
+
+This library follows the same security model as Go's `database/sql`: SQL strings are trusted source written by the developer, and arguments passed separately are untrusted data bound through driver placeholders.
+
+### Raw SQL fragments
+
+Several functions accept **raw SQL fragments** alongside data arguments. These fragments are concatenated into the generated SQL verbatim and are **never** parameterized or validated. They **must** be static SQL written by the developer and **must never** include external input (HTTP request bodies, query parameters, headers, JSON payloads, filenames, externally populated database values, etc.).
+
+| Parameter          | Functions                                                                                             | Meaning                                                                                                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`            | `QueryRow*`, `QueryRows*`, `QueryCallback*`, `Exec*`                                                  | Full SQL statement.                                                                                                                                                                                        |
+| `whereCondition`   | `StdQueryBuilder.Update`, `StdReturningQueryBuilder.UpdateReturning`, `Update`, `UpdateReturningRow*` | Boolean expression after `WHERE`. Do **not** include the `WHERE` keyword.                                                                                                                                  |
+| `returningColumns` | `InsertReturning`, `UpdateReturning*`, `StdReturningQueryBuilder.*`                                   | Column or expression list after `RETURNING`. Do **not** include the `RETURNING` keyword.                                                                                                                   |
+| `conflictTarget`   | `InsertUnique`, `InsertUniqueRowStruct`, `UpsertQueryBuilder.InsertUnique`                            | Comma-separated uniqueness columns. Each driver translates this to its own syntax (PG/SQLite `ON CONFLICT`, MySQL `ON DUPLICATE KEY UPDATE`, MSSQL/Oracle `MERGE`). Do **not** include any clause keyword. |
+
+Always pass external input through the variadic `args` (or `whereArgs`) slice using the driver's placeholder syntax (`$1, $2, ...` for PostgreSQL, `?1, ?2, ...` for SQLite, `?` for MySQL, `@p1, @p2, ...` for SQL Server, `:1, :2, ...` for Oracle).
+
+**SAFE:**
 
 ```go
-// Ignore specific columns
-db.InsertRowStruct(ctx, &user, db.IgnoreColumns("id", "created_at"))
-
-// Include only specific columns
-db.UpdateRowStruct(ctx, &user, db.OnlyColumns("name", "email"))
-
-// Ignore by struct field name
-db.InsertRowStruct(ctx, &user, db.IgnoreStructFields("Internal"))
-
-// Built-in filters
-db.IgnoreHasDefault  // Ignore columns with the "default" tag option
-db.IgnorePrimaryKey  // Ignore primary key columns
-db.IgnoreReadOnly    // Ignore read-only columns (applied automatically for insert/update)
+err := db.Update(ctx, "public.user",
+    db.Values{"name": newName},
+    "id = $1 AND tenant_id = $2",
+    userID, tenantID,
+)
 ```
 
+**UNSAFE — DO NOT DO THIS:**
+
+```go
+// SQL injection: filter is attacker-controlled
+err := db.Update(ctx, "public.user",
+    db.Values{"name": newName},
+    filter,
+)
+```
+
+Table and column names are validated by the `QueryFormatter`: every built-in formatter (standard, PostgreSQL, MySQL, MSSQL, SQLite, and Oracle) rejects identifiers that do not match a conservative regex and escapes them using the vendor's quoting rules. `Values` map keys and `db:"..."` struct tags become column identifiers and must also be static developer-chosen strings.
+
+### Redacting secret arguments in logs and errors
+
+When a query fails, `WrapErrorWithQuery` calls `FormatQuery` to include the SQL statement in the error message—which often ends up in logs. Two opt-in layers prevent secrets (passwords, API keys, tokens, PII) from leaking:
+
+1. **`sqldb.KeepSecret` (recommended, per argument)**: Wrap sensitive arguments individually. `FormatValue` renders them as `'***REDACTED***'` in every formatted query—including inside `db.Transaction` and across driver wrappers—while the underlying `driver.Valuer` / `sql.Scanner` still passes the real value to the database.
+
+   ```go
+   err := db.Exec(ctx,
+       /*sql*/ `UPDATE public.user SET password_hash = $1 WHERE id = $2`,
+       sqldb.KeepSecret(passwordHash), // $1
+       userID,                         // $2
+   )
+   // error message: ... from query: UPDATE public.user
+   //                 SET password_hash = '***REDACTED***' WHERE id = '...'
+   ```
+
+   `sqldb.Secret` shares the same interface shape as [`errs.Secret`][go-errs-secret] from [github.com/domonda/go-errs](https://github.com/domonda/go-errs) (`Secret() any` and redacted `String()`), so `sqldb.KeepSecret` values work wherever `errs.Secret` is expected. Because `go-sqldb` does not import `go-errs`, this compatibility is by convention rather than compile-checked. Note that `errs.KeepSecret` values do not implement `driver.Valuer` / `sql.Scanner` and cannot be passed directly as query arguments—use `sqldb.KeepSecret` for database calls.
+
+   [go-errs-secret]: https://pkg.go.dev/github.com/domonda/go-errs#Secret
+
+2. **`sqldb.ConnectionWithoutPlaceholderSubstitution` (connection-wide)**: Wrap a `Connection` so placeholders stay literal in all formatted output. The wrapper persists across `Connection.Begin`, so transactions started from it inherit the same protection.
+
+   ```go
+   conn := pqconn.MustConnect(ctx, cfg)
+   db.SetConn(sqldb.ConnectionWithoutPlaceholderSubstitution(conn))
+   // errors now read: ... from query: UPDATE public.user
+   //                  SET password_hash = $1 WHERE id = $2
+   ```
+
+   > **Note:** `ConnectionWithoutPlaceholderSubstitution` wraps only the core `sqldb.Connection` interface, so optional driver interfaces (`QueryBuilder`, `UpsertQueryBuilder`, `ReturningQueryBuilder`, `ConnPinner`, `ListenerConnection`) are not forwarded through the wrapper. If you use `db` struct/upsert/update helpers with a wrapped connection, configure `db.SetQueryBuilder(...)` explicitly with your driver's builder—or prefer per-argument `sqldb.KeepSecret` instead.
+
+Custom `QueryFormatter` implementations must implement `SubstitutePlaceholders(query string, args []any) (string, error)`—most can delegate to `sqldb.SubstitutePlaceholders(f, query, args)`. On `StdQueryFormatter`, set `DisableSubstitutePlaceholders: true` to disable substitution without a wrapper.
+
+---
+
+## Query builders
+
+SQL generation is split across three interfaces separating portable SQL from vendor-specific clauses:
+
+### `QueryBuilder` — standard SQL
+
+Implemented by all drivers via `StdQueryBuilder`:
+
+- `QueryRowWithPK` — `SELECT * FROM ... WHERE pk = $1`
+- `Insert`, `InsertRows` — `INSERT INTO ... VALUES (...)`
+- `Update`, `UpdateColumns` — `UPDATE ... SET ... WHERE ...`
+- `Delete` — `DELETE FROM ... WHERE ...`
+
+`UpdateColumns` numbers placeholders sequentially: SET columns first, then WHERE (primary key) columns. `mysqlconn` and `oraconn` override `Update` to reorder arguments for their positional parameter binding.
+
+### `UpsertQueryBuilder` — driver-specific upsert
+
+Each driver provides its own upsert and insert-unique syntax:
+
+| Driver     | Implementation            | Syntax                                                                                                          |
+| ---------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL | `pqconn.QueryBuilder`     | `INSERT ... ON CONFLICT (...) DO UPDATE SET col=$N` / `DO NOTHING`                                              |
+| SQLite     | `sqliteconn.QueryBuilder` | `INSERT ... ON CONFLICT(...) DO UPDATE SET col=excluded.col` / `DO NOTHING`                                     |
+| MySQL      | `mysqlconn.QueryBuilder`  | `INSERT ... ON DUPLICATE KEY UPDATE col=VALUES(col)` / `col = col` (no-op for `InsertUnique`)                   |
+| MSSQL      | `mssqlconn.QueryBuilder`  | `MERGE INTO ... WITH (HOLDLOCK) USING ... WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...;`       |
+| Oracle     | `oraconn.QueryBuilder`    | `MERGE INTO ... USING (SELECT ... FROM DUAL) ... WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...` |
+
+All drivers implement `InsertUnique` using `ExecRowsAffected` to report whether a row was inserted (`1`) or skipped due to conflict (`0`).
+
+### `ReturningQueryBuilder` — RETURNING clause
+
+Supported by PostgreSQL and SQLite via `StdReturningQueryBuilder`:
+
+- `InsertReturning` — `INSERT ... RETURNING ...`
+- `UpdateReturning` — `UPDATE ... SET ... WHERE ... RETURNING ...`
+
+MySQL, MSSQL, and Oracle query builders do not implement this interface. Functions accepting `ReturningQueryBuilder` will fail at compile time if passed an unsupported builder.
+
+### Configuring the query builder
+
+The `db` package resolves the query builder in this order:
+
+1. Context override via `db.ContextWithQueryBuilder`
+2. The connection returned by `db.Conn(ctx)` if it implements `QueryBuilder`
+3. Global default set via `db.SetQueryBuilder` (defaults to `sqldb.StdReturningQueryBuilder{}`)
+
+All five driver connections embed their own query builder, so `db.SetQueryBuilder` is rarely needed:
+
+| Connection   | Embedded builder          | `UpsertQueryBuilder` | `ReturningQueryBuilder` |
+| ------------ | ------------------------- | :------------------: | :---------------------: |
+| `pqconn`     | `pqconn.QueryBuilder`     |         yes          |           yes           |
+| `sqliteconn` | `sqliteconn.QueryBuilder` |         yes          |           yes           |
+| `mysqlconn`  | `mysqlconn.QueryBuilder`  |         yes          |            no           |
+| `mssqlconn`  | `mssqlconn.QueryBuilder`  |         yes          |            no           |
+| `oraconn`    | `oraconn.QueryBuilder`    |         yes          |            no           |
+
+---
+
+## Generic errors
+
+Drivers map database-specific error codes to portable error types and sentinels defined in the root `sqldb` package:
+
+| Error                             | Kind / Field          | Inspection  | Description                                                                      |
+| --------------------------------- | --------------------- | ----------- | -------------------------------------------------------------------------------- |
+| `ErrIntegrityConstraintViolation` | struct (`Constraint`) | `errors.As` | Base constraint violation type; all 6 constraint subtypes below unwrap to it     |
+| `ErrNotNullViolation`             | struct (`Constraint`) | `errors.As` | `NULL` inserted into a `NOT NULL` column                                         |
+| `ErrUniqueViolation`              | struct (`Constraint`) | `errors.As` | Duplicate value for a unique key or primary key                                  |
+| `ErrForeignKeyViolation`          | struct (`Constraint`) | `errors.As` | Referential integrity violation                                                  |
+| `ErrCheckViolation`               | struct (`Constraint`) | `errors.As` | `CHECK` constraint violated                                                      |
+| `ErrRestrictViolation`            | struct (`Constraint`) | `errors.As` | `RESTRICT` constraint violated (PostgreSQL)                                      |
+| `ErrExclusionViolation`           | struct (`Constraint`) | `errors.As` | Exclusion constraint violated (PostgreSQL)                                       |
+| `ErrRaisedException`              | struct (`Message`)    | `errors.As` | User-defined database exception (`RAISE` / `SIGNAL` / `RAISERROR` / `ORA-20xxx`) |
+| `ErrDeadlock`                     | sentinel              | `errors.Is` | Deadlock detected between concurrent transactions (retry)                        |
+| `ErrSerializationFailure`         | sentinel              | `errors.Is` | Transaction serialization conflict (retry)                                       |
+| `ErrQueryCanceled`                | sentinel              | `errors.Is` | Query canceled (also matches `errors.Is(err, context.Canceled)`)                 |
+| `ErrNullValueNotAllowed`          | sentinel              | `errors.Is` | Null value encountered where not permitted (PostgreSQL)                          |
+
+The six specific **constraint violation** types (`ErrNotNullViolation`, `ErrUniqueViolation`, `ErrForeignKeyViolation`, `ErrCheckViolation`, `ErrRestrictViolation`, `ErrExclusionViolation`) all unwrap to `ErrIntegrityConstraintViolation`:
+
+```go
+// Catch any constraint violation and read the constraint name
+var cv sqldb.ErrIntegrityConstraintViolation
+if errors.As(err, &cv) {
+    fmt.Println("constraint violated:", cv.Constraint)
+}
+
+// Catch a specific violation type
+var uv sqldb.ErrUniqueViolation
+if errors.As(err, &uv) {
+    fmt.Println("unique constraint violated:", uv.Constraint)
+}
+
+// Check sentinel errors with errors.Is
+if errors.Is(err, sqldb.ErrDeadlock) || errors.Is(err, sqldb.ErrSerializationFailure) {
+    // retry transaction
+}
+```
+
+### Error mapping matrix
+
+| Error                               | `pqconn` | `mysqlconn` | `mssqlconn` | `sqliteconn` | `oraconn`  |
+| ----------------------------------- | -------- | ----------- | ----------- | ------------ | ---------- |
+| `ErrIntegrityConstraintViolation`\* | yes      | via unwrap  | via unwrap  | yes          | via unwrap |
+| `ErrNotNullViolation`               | yes      | yes         | yes         | yes          | yes        |
+| `ErrUniqueViolation`                | yes      | yes         | yes         | yes          | yes        |
+| `ErrForeignKeyViolation`            | yes      | yes         | yes         | yes          | yes        |
+| `ErrCheckViolation`                 | yes      | yes         | yes         | yes          | yes        |
+| `ErrRestrictViolation`              | yes      | —           | —           | —            | —          |
+| `ErrExclusionViolation`             | yes      | —           | —           | —            | —          |
+| `ErrRaisedException`                | yes      | yes         | yes         | —            | yes        |
+| `ErrDeadlock`                       | yes      | yes         | yes         | —            | yes        |
+| `ErrSerializationFailure`           | yes      | —           | —           | —            | yes        |
+| `ErrQueryCanceled`                  | yes      | —           | —           | —            | yes        |
+| `ErrNullValueNotAllowed`            | yes      | —           | —           | —            | —          |
+
+\*`pqconn` and `sqliteconn` also map generic/unspecified constraint violations directly to `ErrIntegrityConstraintViolation`. On all five drivers, `errors.As(err, &sqldb.ErrIntegrityConstraintViolation{})` matches whenever any specific constraint subtype is returned.
+
+Driver packages also export driver-specific inspection helpers (such as `pqconn.IsInvalidTextRepresentation` or `sqliteconn.IsDatabaseLocked`). See each driver's README for the complete list.
+
+---
+
+## Schema introspection
+
+Schema introspection is available at two layers:
+
+### 1. Vendor-portable `sqldb.Information` (recommended)
+
+Embedded directly in `sqldb.Connection` and wrapped as top-level `db.*` functions (`db.Schemas`, `db.CurrentSchema`, `db.Tables`, `db.TableExists`, `db.Views`, `db.ViewExists`, `db.Columns`, `db.ColumnExists`, `db.PrimaryKey`, `db.ForeignKeys`, `db.Routines`, `db.RoutineExists`).
+
+Each driver queries its native catalog (`pg_catalog`, `information_schema`, `sys.*`, `sqlite_schema` + `PRAGMA`, or Oracle `ALL_*` views). Methods that do not apply to a vendor (such as `Routines` on SQLite) return `errors.ErrUnsupported`. Returned schema-qualified names are stable and can be passed directly back into other methods.
+
+**Tables and views are strictly separated:**
+
+- `Tables` / `TableExists` match only base tables; `Views` / `ViewExists` match only views.
+- `PrimaryKey` and `ForeignKeys` target base tables only and return a wrapped `sql.ErrNoRows` if the relation does not exist **or** is a view.
+- `Columns` and `ColumnExists` accept both tables and views, returning a wrapped `sql.ErrNoRows` only when no matching relation exists (`ColumnExists` returns `(false, nil)` when the relation exists but the column does not).
+
+Use `errors.Is(err, sql.ErrNoRows)` to detect missing relations. Per-driver details and caveats live in each driver's README:
+
+- [pqconn](pqconn/README.md#schema-introspection) — PostgreSQL via `pg_catalog`
+- [mysqlconn](mysqlconn/README.md#schema-introspection) — MySQL/MariaDB via `information_schema`
+- [mssqlconn](mssqlconn/README.md#schema-introspection) — SQL Server via `sys.*`
+- [sqliteconn](sqliteconn/README.md#schema-introspection) — SQLite via `sqlite_schema` + `PRAGMA`
+- [oraconn](oraconn/README.md#schema-introspection) — Oracle via `ALL_*` data-dictionary views
+
+### 2. Raw ISO `information_schema` (`information/` subpackage)
+
+The lower-level [`information`](https://pkg.go.dev/github.com/domonda/go-sqldb/information) package queries ISO/IEC 9075-11 `information_schema` views directly and returns typed Go structs (`Schema`, `Table`, `View`, `Column`, `KeyColumnUsage`, `Domain`, `CheckConstraints`) alongside helpers like `GetPrimaryKeyColumns` and `GetTableRowsWithPrimaryKey`.
+
+Use it when you need raw catalog columns not exposed by `sqldb.Information` on PostgreSQL, MySQL, MariaDB, or SQL Server. SQLite and Oracle do not expose `information_schema`—use `sqldb.Information` for those drivers. See [information/README.md](information/README.md) for the full compatibility matrix.
+
+---
 
 ## Low-level API
 
-The root `sqldb` package exposes the same operations as the `db` package but with explicit connection, reflector, builder, and formatter arguments. This is useful when you need full control or are building your own abstractions:
+The root `sqldb` package provides the same operations as `db`, taking explicit `Connection`, `StructReflector`, `QueryBuilder`, and `QueryFormatter` parameters. Use this when managing multiple connections explicitly or building custom abstractions:
 
 ```go
 user, err := sqldb.QueryRowAs[User](ctx, conn, reflector, conn, `SELECT * FROM public.user WHERE id = $1`, userID)
 
 err = sqldb.InsertRowStruct(ctx, conn, reflector, queryBuilder, conn, &user)
 
-err = sqldb.Transaction(ctx, conn, &sql.TxOptions{ReadOnly: true}, func(tx sqldb.Connection) error {
+err = sqldb.Transaction(ctx, conn, nil, func(tx sqldb.Connection) error {
     return tx.Exec(ctx, `UPDATE public.user SET name = $1 WHERE id = $2`, "Alice", userID)
 })
 ```
 
-Driver `Connect` functions return types that implement the `Connection` interface, which embeds `QueryFormatter`.
+Every driver `Connect` function returns a `Connection`, which already embeds `QueryFormatter` and `Information` (and implements the driver's `QueryBuilder` interfaces).
 
+---
 
-## Schema introspection
+## Internal caching and performance
 
-Two layers are available, picked by what the caller needs.
+### Struct reflection and query caching
 
-The high-level `sqldb.Information` interface (`information.go`) is embedded
-into `sqldb.Connection`, so every driver-backed connection exposes it
-directly: `Schemas`, `CurrentSchema`, `Tables`, `TableExists`, `Views`,
-`ViewExists`, `Columns`, `ColumnExists`, `PrimaryKey`, `ForeignKeys`,
-`Routines`, `RoutineExists`. The `db` package wraps each of these as a
-top-level `db.*` function in the same `ctx`-first style as every other
-`db.*` call (e.g. `db.Tables(ctx)`, `db.PrimaryKey(ctx, "public.user")`).
-Each driver implements the interface against its native catalog
-(`pg_catalog`, `information_schema`, `sys.*`, `sqlite_schema` + `PRAGMA`,
-or Oracle's `ALL_*` views), so the same Go call returns sensible results
-on every supported vendor. Methods that cannot be implemented on a vendor
-(e.g. `Routines` on SQLite) return `errors.ErrUnsupported`. Returned
-schema-qualified names are stable and can be fed back into other methods.
+To avoid repeating reflection and SQL string construction on every call, `go-sqldb` caches metadata in concurrency-safe (`sync.RWMutex`) maps keyed by struct `reflect.Type`, `StructReflector`, `QueryBuilder`, and `QueryFormatter`:
 
-**Tables and views are kept separate.** `TableExists`/`Tables` match
-only base tables; `ViewExists`/`Views` match only views. The metadata
-methods that take a relation argument split into two groups:
+- **Struct reflection**: Flattened field metadata (column names, flags, multi-level field indices for direct `reflect.Value.FieldByIndex` access).
+- **INSERT queries**: Generated SQL and field indices (`InsertRowStruct`).
+- **UPDATE queries**: Generated SQL and reordered field indices—non-PK columns first, then PK columns (`UpdateRowStruct`).
+- **UPSERT queries**: Generated SQL and field indices (`UpsertRowStruct`).
+- **DELETE queries**: Generated SQL and primary-key field indices (`DeleteRowStruct`).
+- **`QueryRowStruct` queries**: Generated `SELECT` query and primary-key column count.
 
-- `PrimaryKey` and `ForeignKeys` target tables only and return a
-  wrapped `sql.ErrNoRows` when the named relation does not exist OR
-  exists but is a view (views have no PK/FK constraints).
-- `Columns` and `ColumnExists` accept either kind and return a wrapped
-  `sql.ErrNoRows` only when no relation of either kind matches the
-  name. `ColumnExists` returns `(false, nil)` for "column not found on
-  an existing relation".
-
-Use `errors.Is(err, sql.ErrNoRows)` to check for the missing-relation
-case. The exact catalog source, schema-name filtering rules, and
-per-vendor quirks live in each driver's README:
-
-- [pqconn](pqconn/README.md#schema-introspection) — PostgreSQL via `pg_catalog`
-- [mysqlconn](mysqlconn/README.md#schema-introspection) — MySQL/MariaDB via `information_schema`
-- [mssqlconn](mssqlconn/README.md#schema-introspection) — SQL Server via `sys.*`
-- [sqliteconn](sqliteconn/README.md#schema-introspection) — SQLite via `sqlite_schema` + PRAGMA
-- [oraconn](oraconn/README.md#schema-introspection) — Oracle via `ALL_*` data-dictionary views
-
-The lower-level [information](https://pkg.go.dev/github.com/domonda/go-sqldb/information)
-subpackage queries ISO/IEC 9075-11 `information_schema` views directly
-(tables, views, columns, key usage, primary keys, domains, check
-constraints) and exposes typed Go structs alongside helper functions like
-`TableExists`, `ColumnExists`, `GetPrimaryKeyColumns`, and
-`GetTableRowsWithPrimaryKey`. Use it when you need raw ISO catalog rows
-or per-field metadata that the higher-level interface does not surface.
-Queries route placeholders and identifiers through the connection's
-`QueryFormatter`, so the same Go calls emit vendor-correct SQL — but only
-on vendors that expose `information_schema` (PostgreSQL, MySQL, MariaDB,
-SQL Server). SQLite and Oracle are out of scope for that subpackage; use
-`sqldb.Information` for them. See the
-[information package README](information/README.md) for the full
-compatibility matrix and per-helper caveats.
-
-
-## Internal caching
-
-The package internally caches struct reflection data and generated SQL queries to avoid repeated reflection and string building on every call. Caches are keyed by struct type, `StructReflector`, `QueryBuilder`, and `QueryFormatter` and are protected by `sync.RWMutex` for concurrent use.
-
-Cached data includes:
-- **Struct reflection**: Flattened field metadata (column names, flags, field indices) for each struct type and reflector combination.
-- **INSERT queries**: The generated SQL query string and struct field indices, cached per struct type and connection configuration.
-- **UPDATE queries**: The generated SQL query string and struct field indices (reordered: non-PK first, then PK), cached per struct type and connection configuration.
-- **UPSERT queries**: Same as INSERT caching for upsert operations.
-- **QueryRowStruct queries**: The generated SELECT query and primary key column count.
-
-Query caches are bypassed when `QueryOption` arguments are provided, since options like `ColumnFilter` change which columns are included and are not part of the cache key.
-
-All caches can be cleared with `ClearQueryCaches()` which is useful for testing and debugging.
-
-
-## Performance optimizations
-
-### Struct reflection caching
-
-Struct reflection is expensive, so the package caches all reflected struct metadata on first use. The reflection cache stores flattened field metadata (column names, flags, multi-level field indices) keyed by the struct's `reflect.Type` and `StructReflector`. A read-lock fast path serves cached entries without contention; a write-lock slow path builds and stores entries on cache miss. Subsequent operations on the same struct type skip reflection entirely and use the cached field indices to extract values directly via `reflect.Value.FieldByIndex`.
-
-The same caching principle applies to generated SQL strings. Each struct-based operation (insert, update, upsert, delete, query) caches its generated query along with the struct field indices needed to collect argument values. On cache hit, the operation jumps straight to value extraction and query execution — no reflection, no string building.
+Query caches are bypassed when caller-provided `QueryOption` values are passed (because options like `IgnoreColumns` alter the included column set). Call `sqldb.ClearQueryCaches()` in tests or debugging to reset all caches.
 
 ### Batch insert optimization (`InsertRowStructs`)
 
-`InsertRowStructs` uses a multi-level optimization strategy for inserting slices of structs:
+`InsertRowStructs` adapts its execution strategy to the slice size and driver `MaxArgs()` limit (e.g. 65,535 on PostgreSQL, 2,100 on SQL Server):
 
-1. **Single row**: Delegates to `InsertRowStruct`, which benefits from the query cache described above.
-2. **Single batch** (all rows fit within `MaxArgs()`): Generates a single multi-row `INSERT INTO ... VALUES (...), (...), ...` statement and executes it directly — no transaction, no prepared statement.
-3. **Multiple batches**: Wraps all batches in a transaction for atomicity. The batch size is calculated as `MaxArgs() / numColumns` to maximize rows per statement while staying within the driver's parameter limit.
-   - When there are **2 or more full batches**, a prepared statement is created for the full-batch query and reused across all full batches. This avoids repeated query parsing and planning on the database server.
-   - A **single full batch** is executed directly without preparing.
-   - Any **remainder rows** (fewer than a full batch) are executed as a separate, smaller multi-row INSERT.
+1. **Single row**: Delegates to `InsertRowStruct` (uses the query cache).
+2. **Single batch** (all rows fit within `MaxArgs()`): Executes a single multi-row `INSERT INTO ... VALUES (...), (...), ...` statement directly—no transaction, no prepared statement.
+3. **Multiple batches**: Wraps all batches in a transaction with batch size `MaxArgs() / numColumns`.
+   - **2+ full batches**: Prepares the full-batch statement once and reuses it across all full batches.
+   - **1 full batch**: Executes directly without preparing.
+   - **Remainder rows**: Executed as one smaller multi-row `INSERT`.
 
-This approach minimizes both round-trips to the database and per-statement overhead, while respecting each driver's maximum argument limit (e.g. 65,535 for PostgreSQL, 2,100 for SQL Server).
+### Batch update, upsert, and delete (`UpdateRowStructs`, `UpsertRowStructs`, `DeleteRowStructs`)
 
-### Batch update and delete optimization (`UpdateRowStructs`, `DeleteRowStructs`)
+All three batch helpers follow the same pattern:
 
-`UpdateRowStructs` and `DeleteRowStructs` follow the same pattern as `InsertRowStructs`: all operations are wrapped in a transaction for atomicity, and a prepared statement is created once and reused across all rows. For a single row, both functions delegate to their single-row counterpart (`UpdateRowStruct` / `DeleteRowStruct`) to avoid transaction and prepare overhead.
+- **Single row**: Delegates to the single-row counterpart (`UpdateRowStruct`, `UpsertRowStruct`, `DeleteRowStruct`) to avoid transaction and prepare overhead.
+- **Multiple rows**: Wraps execution in a transaction for atomicity, prepares the statement once, and reuses it for every row.
 
 ### Transaction nesting avoidance
 
-`Transaction()` detects when the connection is already inside an active transaction and reuses it instead of starting a nested one. This is particularly important for batch operations like `InsertRowStructs` that wrap themselves in a transaction — when called from within an existing transaction, no extra transaction setup or teardown occurs. (Use `IsolatedTransaction()` when a new, independent transaction is needed even within an existing one.)
+`Transaction` detects when the connection is already inside an active transaction and reuses it without starting a nested one. Batch helpers like `InsertRowStructs` benefit automatically—calling them inside an existing transaction adds no extra transaction setup or teardown. Use `IsolatedTransaction` when you explicitly need a separate transaction.
 
+---
 
 ## Testing
 
 ### MockConn for unit tests
 
-`MockConn` implements `ListenerConnection` and `QueryFormatter` entirely in memory, allowing you to unit test database-dependent code without a running database.
+`MockConn` implements `ListenerConnection` and `QueryFormatter` entirely in memory for unit testing without a database.
 
-#### Creating a MockConn
-
-```go
-// Create a MockConn for PostgreSQL-style $1, $2, ... placeholders.
-mockConn := sqldb.NewMockConn(sqldb.NewQueryFormatter("$"))
-```
-
-Use builder methods to configure further:
-- `WithNormalizeQuery`: set a `NormalizeQueryFunc` to normalize SQL whitespace before matching
-- `WithQueryLog`: set an `io.Writer` to log all executed SQL statements
-
-#### Registering mock query results
-
-Use `WithQueryResult` to register expected results for specific queries. It returns a cloned `MockConn` so you can chain calls:
+#### Creating a MockConn and registering results
 
 ```go
-mockConn = mockConn.WithQueryResult(
-    []string{"id", "email", "name"},               // column names
-    [][]driver.Value{                               // rows
-        {"550e8400-e29b-41d4-a716-446655440000", "alice@example.com", "Alice"},
-        {"6ba7b810-9dad-11d1-80b4-00c04fd430c8", "bob@example.com", "Bob"},
-    },
-    `SELECT id, email, name FROM public.user`,      // the query to match
-    // args... (if the query has placeholders)
-)
+// Create a MockConn with PostgreSQL-style $1, $2, ... placeholders.
+// WithQueryResult returns a cloned MockConn so calls can be chained.
+mockConn := sqldb.NewMockConn(sqldb.NewQueryFormatter("$")).
+    WithQueryResult(
+        []string{"id", "email", "name"},
+        [][]driver.Value{
+            {"550e8400-e29b-41d4-a716-446655440000", "alice@example.com", "Alice"},
+        },
+        `SELECT id, email, name FROM public.user WHERE id = $1`,
+        "550e8400-e29b-41d4-a716-446655440000", // matches $1
+    )
 ```
 
-For queries with arguments:
+Additional builder methods:
 
-```go
-mockConn = mockConn.WithQueryResult(
-    []string{"id", "email", "name"},
-    [][]driver.Value{
-        {"550e8400-e29b-41d4-a716-446655440000", "alice@example.com", "Alice"},
-    },
-    `SELECT id, email, name FROM public.user WHERE id = $1`,
-    "550e8400-e29b-41d4-a716-446655440000",         // matches $1
-)
-```
+- `WithNormalizeQuery(fn)` — normalize SQL whitespace before matching (e.g. `sqldb.NewQueryNormalizer()`).
+- `WithQueryLog(w)` — write every executed SQL statement to an `io.Writer` for debugging.
 
-If a query has no matching result registered, the returned `Rows` will have an error wrapping `sql.ErrNoRows`.
+Queries with no registered result return `Rows` whose error wraps `sql.ErrNoRows`.
 
-#### Using MockConn with the db package
-
-`MockConn` implements `Connection`, so it can be used directly with the `db` package:
+#### Using MockConn with the `db` package
 
 ```go
 func TestGetUser(t *testing.T) {
@@ -1066,38 +973,27 @@ func TestGetUser(t *testing.T) {
 }
 ```
 
-#### Mocking Exec calls
-
-By default, `Exec` returns the context error (nil for non-canceled contexts). To customize:
+#### Customizing `Exec`, `Query`, and transactions
 
 ```go
+// Override Exec behavior (defaults to returning ctx.Err())
 mockConn.MockExec = func(ctx context.Context, query string, args ...any) error {
     if strings.Contains(query, "DELETE") {
-        return errs.New("delete not allowed in test")
+        return errors.New("delete not allowed in test")
     }
     return nil
 }
-```
 
-#### Custom query handling with MockQuery
-
-For dynamic query responses, set the `MockQuery` function instead of using `WithQueryResult`:
-
-```go
+// Dynamic query responses (takes precedence over WithQueryResult when set)
 mockConn.MockQuery = func(ctx context.Context, query string, args ...any) sqldb.Rows {
     if strings.Contains(query, "public.user") {
-        return sqldb.NewMockRows("id", "name").
-            WithRow("some-id", "Alice")
+        return sqldb.NewMockRows("id", "name").WithRow("some-id", "Alice")
     }
     return sqldb.NewErrRows(sql.ErrNoRows)
 }
 ```
 
-Note: when `MockQuery` is set, `WithQueryResult` results are not consulted.
-
-#### Mocking transactions
-
-Transactions work out of the box. `Begin` returns a copy of the `MockConn` with the transaction ID set, and `Commit`/`Rollback` return nil:
+Transactions work out of the box (`Begin` returns a copy of the `MockConn` with the transaction ID set; `Commit` and `Rollback` return `nil`):
 
 ```go
 func TestWithTransaction(t *testing.T) {
@@ -1120,67 +1016,59 @@ func TestWithTransaction(t *testing.T) {
 }
 ```
 
-#### Inspecting recorded queries
-
-All queries and exec calls are recorded in the `Recordings` field:
+#### Inspecting recorded queries and logging SQL
 
 ```go
-// After running code under test...
+// Inspect all recorded queries, execs, and Information calls
 require.Len(t, mockConn.Recordings.Queries, 1)
 assert.Equal(t, `SELECT id FROM public.user WHERE email = $1`, mockConn.Recordings.Queries[0].Query)
 
 require.Len(t, mockConn.Recordings.Execs, 1)
 assert.Contains(t, mockConn.Recordings.Execs[0].Query, "UPDATE")
-```
 
-#### Logging SQL for debugging
-
-Pass an `io.Writer` to log all SQL statements:
-
-```go
+// Log executed SQL to a buffer
 var buf strings.Builder
-mockConn := sqldb.NewMockConn(sqldb.NewQueryFormatter("$")).
-    WithQueryLog(&buf)
-
+loggedMock := sqldb.NewMockConn(sqldb.NewQueryFormatter("$")).WithQueryLog(&buf)
 // ... run code under test ...
-
 t.Log("Executed SQL:\n" + buf.String())
 ```
 
 ### Integration tests
 
-Integration tests use dockerized database instances to avoid conflicts with local installations:
+Integration tests run against dockerized databases on non-default host ports to avoid conflicting with local installations:
 
-| Driver    | Database        | Port | Docker Compose                         |
-| --------- | --------------- | ---- | -------------------------------------- |
-| pqconn    | PostgreSQL 17   | 5433 | `pqconn/test/docker-compose.yml`       |
-| mysqlconn | MariaDB 11.7    | 3307 | `mysqlconn/test/docker-compose.yml`    |
-| mssqlconn | SQL Server 2022 | 1434 | `mssqlconn/test/docker-compose.yml`    |
-| oraconn   | Oracle Free 23  | 1522 | `oraconn/test/docker-compose.yml`      |
+| Driver      | Database        | Port | Docker Compose                      |
+| ----------- | --------------- | ---- | ----------------------------------- |
+| `pqconn`    | PostgreSQL 17   | 5433 | `pqconn/test/docker-compose.yml`    |
+| `mysqlconn` | MariaDB 11.7    | 3307 | `mysqlconn/test/docker-compose.yml` |
+| `mssqlconn` | SQL Server 2022 | 1434 | `mssqlconn/test/docker-compose.yml` |
+| `oraconn`   | Oracle Free 23  | 1522 | `oraconn/test/docker-compose.yml`   |
 
-Start a test database and run all tests:
+Start a test database and run the full workspace suite (build, `go vet`, `gosec`, and tests across every module):
+
 ```bash
 docker compose -f pqconn/test/docker-compose.yml up -d
 ./test-workspace.sh
 ```
 
-After changing a database version in `docker-compose.yml`, reset the data directory:
+After changing a database version in `docker-compose.yml`, reset its data directory:
+
 ```bash
 ./pqconn/test/reset-postgres-data.sh
 ./mysqlconn/test/reset-mariadb-data.sh
 ./mssqlconn/test/reset-mssql-data.sh
-# oraconn has no persistent data — use: docker compose -f oraconn/test/docker-compose.yml down
+# oraconn is ephemeral — use: docker compose -f oraconn/test/docker-compose.yml down
 ```
 
-#### Shared test suite (`conntest`)
+### Shared test suite (`conntest`)
 
-The `conntest` package provides a shared, driver-agnostic integration test suite. Instead of duplicating tests across every driver, the suite is written once and each driver calls `conntest.RunAll` with a driver-specific `Config`:
+The `conntest` package provides a shared, driver-agnostic integration test suite. Each driver calls `conntest.RunAll` with a `conntest.Config` describing its vendor differences:
 
 ```go
 func TestConnectionSuite(t *testing.T) {
     conntest.RunAll(t, conntest.Config{
-        NewConn:      connectPQ,              // factory that creates a real connection per test
-        QueryBuilder: pqconn.QueryBuilder{},  // driver-specific query builder
+        NewConn:      connectPQ,             // factory that creates a real connection per test
+        QueryBuilder: pqconn.QueryBuilder{}, // driver-specific query builder
         DDL: conntest.DDL{
             CreateSimpleTable:    `CREATE TABLE conntest_simple (id INTEGER PRIMARY KEY, val TEXT)`,
             CreateUpsertTable:    `CREATE TABLE conntest_upsert (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER NOT NULL DEFAULT 0)`,
@@ -1196,56 +1084,54 @@ func TestConnectionSuite(t *testing.T) {
 }
 ```
 
-`conntest.Config` captures all vendor differences in one place:
+Key `conntest.Config` fields:
 
-| Field                          | Purpose                                                              |
-| ------------------------------ | -------------------------------------------------------------------- |
-| `NewConn`                      | Factory that creates a fresh `Connection` for each test              |
-| `QueryBuilder`                 | Driver-specific `QueryBuilder` for insert/update/upsert SQL          |
-| `DDL`                          | `CREATE TABLE` statements using vendor-specific syntax               |
-| `DefaultIsolationLevel`        | Expected default isolation level (e.g. Read Committed for PostgreSQL)|
-| `SupportsReadOnlyTransaction`  | Skip read-only transaction tests when not supported                  |
-| `SupportsCustomIsolationLevel` | Skip custom isolation level tests when not supported                 |
-| `ExecAfterClosedTxErrors`      | Whether executing on a closed transaction returns an error           |
-| `Information`                  | `InformationFeatures` recording which `sqldb.Information` features the driver supports (`SupportsRoutines`, `CaseFoldsToUpper`, `SchemaIsAttachedDB`); used by the Information sub-test to skip vendor-incompatible assertions |
+| Field                          | Purpose                                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `NewConn`                      | Factory returning a fresh `Connection` per test                                                                    |
+| `QueryBuilder`                 | Driver-specific `QueryBuilder` for insert, update, delete, and upsert SQL                                          |
+| `DDL`                          | Vendor-specific `CREATE TABLE` / `CREATE VIEW` statements                                                          |
+| `DefaultIsolationLevel`        | Expected default isolation level (e.g. `sql.LevelReadCommitted` for PostgreSQL)                                    |
+| `DriverName` / `DatabaseName`  | Expected `Config().Driver` and `Config().Database` values                                                          |
+| `SelectOneQuery`               | SQL to select literal `1` (defaults to `SELECT 1`; Oracle uses `SELECT 1 FROM DUAL`)                               |
+| `SupportsReadOnlyTransaction`  | Skip read-only write-rejection tests when unsupported                                                              |
+| `SupportsCustomIsolationLevel` | Skip custom isolation-level tests when unsupported                                                                 |
+| `ExecAfterClosedTxErrors`      | Whether executing on a committed/rolled-back transaction returns an error                                          |
+| `Information`                  | `InformationFeatures` (`SupportsRoutines`, `CaseFoldsToUpper`, `SchemaIsAttachedDB`) for the `Information` subtest |
 
-`RunAll` executes the following sub-test groups against the real database:
+`RunAll` runs these subtest groups against the live database:
 
-| Sub-test        | Coverage                                                    |
-| --------------- | ----------------------------------------------------------- |
-| Basic           | Connection config, ping, `SELECT 1`                         |
-| Exec            | INSERT, UPDATE, DELETE, rows affected                       |
-| Query           | Single row, multiple rows, scalar values, no-rows handling  |
-| Prepare         | Prepared statements                                         |
-| Transaction     | Commit, rollback, isolation levels, read-only, savepoints   |
-| QueryBuilder    | Struct-based insert, update, delete via query builder       |
-| Upsert          | Driver-specific upsert (ON CONFLICT / MERGE / ON DUPLICATE) |
-| Returning       | INSERT/UPDATE ... RETURNING (skipped when DDL is empty)     |
-| QueryCallback   | Per-row callback queries                                    |
-| Batch           | Bulk insert and upsert of struct slices                     |
-| MailAddress     | Custom type wrapping with `MailAddressTypeWrapper`          |
-| Information     | `sqldb.Information` against a live database: schemas, tables, views, columns, PK constraint ordering, composite FK ordering, routines (skipped via `Information.SupportsRoutines`) |
+| Subtest         | Coverage                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Basic`         | Connection config, ping, `SELECT 1`                                                                                        |
+| `Exec`          | `INSERT`, `UPDATE`, `DELETE`, rows affected                                                                                |
+| `Query`         | Single row, multiple rows, scalar values, no-rows handling                                                                 |
+| `Prepare`       | Prepared statements                                                                                                        |
+| `Transaction`   | Commit, rollback, isolation levels, read-only transactions                                                                 |
+| `QueryBuilder`  | Struct-based insert, update, delete via `QueryBuilder`                                                                     |
+| `Upsert`        | Driver-specific upsert (`ON CONFLICT` / `MERGE` / `ON DUPLICATE KEY UPDATE`)                                               |
+| `Returning`     | `INSERT` / `UPDATE ... RETURNING` (skipped when `CreateReturningTable` is empty)                                           |
+| `QueryCallback` | Per-row callback queries                                                                                                   |
+| `Batch`         | Bulk insert and upsert of struct slices                                                                                    |
+| `MailAddress`   | Custom type wrapping with `MailAddressTypeWrapper`                                                                         |
+| `Information`   | `sqldb.Information` catalog checks: schemas, tables, views, columns, generated flags, PK ordering, composite FKs, routines |
 
-Each test gets a fresh connection via `NewConn` and creates/drops its own tables, so tests are fully isolated and safe to run in parallel. Adding a new test to `conntest` automatically covers all drivers.
+Each test creates a fresh connection via `NewConn` and cleans up its own tables, so adding a test to `conntest` automatically verifies all five drivers.
+
+---
 
 ## History
 
-This package started out as an extension wrapper of [github.com/jmoiron/sqlx](https://github.com/jmoiron/sqlx) but turned into a complete rewrite using the same philosophy of representing table rows as Go structs.
+This package began as an extension wrapper around [github.com/jmoiron/sqlx](https://github.com/jmoiron/sqlx) and evolved into a complete rewrite keeping the same philosophy of representing database rows as Go structs.
 
-It has been used and refined for years in production by [domonda](https://domonda.com) using the database driver [github.com/lib/pq](https://github.com/lib/pq).
+It has been used and refined in production for years at [domonda](https://domonda.com) with PostgreSQL ([github.com/lib/pq](https://github.com/lib/pq)).
 
-The design patterns evolved mostly through discovery led by the desire to minimize boilerplate code while maintaining the full power of SQL.
+---
 
 ## Versioning
 
-Releases follow the [Go module versioning](https://go.dev/ref/mod#versions)
-scheme: a `v` prefix and three [semver](https://semver.org/spec/v2.0.0.html)
-numbers (`vMAJOR.MINOR.PATCH`). The current version is recorded in the
-[`VERSION`](VERSION) file, and every release is documented in
-[`CHANGELOG.md`](CHANGELOG.md). The driver sub-modules are tagged as
-`<module>/vX.Y.Z` and released in lockstep with the root module.
+Releases follow [Go module versioning](https://go.dev/ref/mod#versions) (`vMAJOR.MINOR.PATCH` per [semver](https://semver.org/spec/v2.0.0.html)). The current version is recorded in [`VERSION`](VERSION), and every release is documented in [`CHANGELOG.md`](CHANGELOG.md). Driver sub-modules are tagged as `<module>/vX.Y.Z` and released in lockstep with the root module.
 
 ## License
 
 [MIT](LICENSE)
-

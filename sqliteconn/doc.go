@@ -29,7 +29,8 @@ Basic usage:
 
 The connection automatically:
   - Enables foreign key constraints (PRAGMA foreign_keys = ON)
-  - Enables WAL mode for better concurrency (PRAGMA journal_mode = WAL)
+  - Enables WAL mode for better concurrency (PRAGMA journal_mode = WAL,
+    skipped when Config.ReadOnly is true)
   - Sets PRAGMA busy_timeout = DefaultBusyTimeoutMs (5000 ms) — override via
     Config.Extra["busy_timeout"] as a non-negative millisecond integer; "0"
     restores SQLite's native fail-fast behavior
@@ -53,7 +54,10 @@ See sqliteconn/README.md for details.
 SQLite-specific features:
   - Default isolation level is sql.LevelSerializable
   - Uses ?1, ?2, ... positional placeholders (SQLite numbered parameters)
-  - Does not support LISTEN/NOTIFY (PostgreSQL-specific feature)
+  - ON CONFLICT upsert and RETURNING support via QueryBuilder
+  - Schema introspection via sqlite_schema and PRAGMAs (sqldb.Information)
+  - DropAllTables helper for resetting test databases
+  - Does not implement ListenerConnection or ConnPinner
   - All constraint violations are wrapped with appropriate sqldb.Err* types
 
 For in-memory databases, use ":memory:" as the database name:
