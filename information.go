@@ -68,8 +68,10 @@ type Information interface {
 	//
 	// On vendors that don't have a separate schema concept inside a
 	// database (MySQL, MariaDB), this returns the names of databases
-	// the connected user can see. On PostgreSQL, MSSQL, and Oracle, it
-	// returns proper schema names within the current database.
+	// the connected user can see. On SQLite, this returns attached
+	// database names (always "main", plus "temp" and any ATTACHed DBs).
+	// On PostgreSQL, MSSQL, and Oracle, it returns proper schema names
+	// within the current database.
 	Schemas(ctx context.Context) ([]string, error)
 
 	// CurrentSchema returns the database's current default schema. Used
@@ -84,6 +86,7 @@ type Information interface {
 	//     (typically "dbo").
 	//   - Oracle: SYS_CONTEXT('USERENV','CURRENT_SCHEMA'), the
 	//     connected user's schema.
+	//   - SQLite: always "main".
 	CurrentSchema(ctx context.Context) (string, error)
 
 	// Tables returns the schema-qualified names of base tables in the
@@ -128,10 +131,6 @@ type Information interface {
 	//
 	// Returns a wrapped sql.ErrNoRows if no table and no view with the
 	// given name exist.
-	//
-	// Returns `errors.ErrUnsupported` if the connected database does
-	// not expose column metadata via this interface (e.g. Oracle
-	// implementations may require a different code path).
 	Columns(ctx context.Context, tableOrView string) ([]ColumnInfo, error)
 
 	// ColumnExists reports whether a column with the given name exists

@@ -19,13 +19,15 @@ import (
 //
 // Vendor support:
 //   - PostgreSQL: all fields populated.
-//   - MySQL/MariaDB: TableCatalog is always "def"; CharacterSet*,
-//     Collation*, Domain*, UDT*, Scope*, MaximumCardinality, DTDIdentifier,
-//     IsSelfReferencing are not populated. Identity* is populated on
-//     MySQL 8.0+; IsGenerated/GenerationExpression on MySQL 5.7+.
-//   - SQL Server: only the ISO base columns are populated; identity,
-//     generation, scope, UDT, domain, character set and collation
-//     metadata require sys.* catalog views instead.
+//   - MySQL/MariaDB: TableCatalog is always "def"; CharacterSetName,
+//     CollationName, and GenerationExpression are populated when applicable;
+//     CharacterSetCatalog/Schema, CollationCatalog/Schema, Domain*, UDT*,
+//     Scope*, MaximumCardinality, DTDIdentifier, IsSelfReferencing,
+//     IsIdentity/Identity*, IsGenerated, and IsUpdatable are not populated.
+//   - SQL Server: ISO base columns plus CharacterSet*, Collation*, and
+//     Domain* are populated; UDT*, Scope*, MaximumCardinality, DTDIdentifier,
+//     IsIdentity/Identity*, IsGenerated/GenerationExpression,
+//     IsSelfReferencing, and IsUpdatable are not populated (use sys.* views).
 //   - SQLite, Oracle: information_schema is not implemented.
 type Column struct {
 	TableCatalog           String `db:"table_catalog"`

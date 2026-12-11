@@ -40,7 +40,7 @@ type listener struct {
 	unlistenCallbacks map[string][]sqldb.OnUnlistenFunc
 }
 
-// getOrCreateListener returns the global listener for the connection URL,
+// getOrCreateListener returns the listener for this connection,
 // creating a new one if none exists.
 func (conn *connection) getOrCreateListener() *listener {
 	conn.listenerMtx.Lock()
@@ -332,8 +332,8 @@ func (l *listener) isStopped() bool {
 }
 
 // logError logs the error to the first available logger:
-// ErrLogger, then ListenerEventLogger.
-// Does nothing if err is nil or no logger is configured.
+// ErrLogger, then ListenerEventLogger, falling back to log.Printf.
+// Does nothing if err is nil.
 func (l *listener) logError(err error) {
 	switch {
 	case err == nil:

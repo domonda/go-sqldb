@@ -15,8 +15,8 @@ import (
 // Calling ListenOnChannel multiple times for the same channel
 // adds additional callbacks; all registered callbacks will be invoked
 // for each notification.
-// Note that the callbacks are called in sequence from a single go routine,
-// so callbacks should offload long running or potentially blocking code to other go routines.
+// Note that callbacks are called concurrently in separate goroutines,
+// so callbacks must be safe for concurrent execution.
 // Panics from callbacks will be recovered and logged.
 // Returns errors.ErrUnsupported if the connection does not implement sqldb.ListenerConnection.
 func ListenOnChannel(ctx context.Context, channel string, onNotify sqldb.OnNotifyFunc, onUnlisten sqldb.OnUnlistenFunc) error {

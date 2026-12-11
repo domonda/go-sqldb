@@ -31,6 +31,8 @@ MySQL/MariaDB-specific features:
   - Pinned sessions via the sqldb.ConnPinner interface (Conn) for
     session-scoped state like GET_LOCK named locks
   - Default isolation level is sql.LevelRepeatableRead
+  - ON DUPLICATE KEY UPDATE upsert via UpsertQueryBuilder
+  - Schema introspection via information_schema (sqldb.Information)
   - EscapeIdentifier wraps identifiers in backticks when needed
   - DropAllTables disables foreign key checks to drop tables in any order
 */

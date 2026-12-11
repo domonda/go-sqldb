@@ -14,7 +14,7 @@ import (
 // whereCondition is the boolean expression that follows the WHERE keyword
 // and must NOT include the WHERE keyword itself. Use the driver's placeholder
 // syntax for parameters bound to args (see package documentation). Examples
-// using PostgreSQL/SQLite syntax: "id = $1", "tenant_id = $1 AND status IN ($2, $3)".
+// using PostgreSQL syntax: "id = $1", "tenant_id = $1 AND status IN ($2, $3)".
 //
 // SECURITY: whereCondition is concatenated into the generated SQL verbatim
 // and is NOT parameterized. It must be static SQL written by the developer.
