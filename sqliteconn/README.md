@@ -153,6 +153,7 @@ err := sqliteconn.DropAllTables(ctx, conn)
 
 ## Limitations and notes
 
+- **Single-goroutine connection**: `sqliteconn` wraps a single unpooled `*sqlite.Conn` without internal synchronization. Do not share one `sqliteconn` connection concurrently across goroutines (for example via a global `db.SetConn(conn)` in a concurrent server) without external synchronization or per-worker connections.
 - **Default isolation level**: `sql.LevelSerializable`.
 - **Nested transactions**: Nested `Begin` calls automatically translate into `SAVEPOINT` / `RELEASE` / `ROLLBACK TO` commands.
 - **No LISTEN/NOTIFY**: `sqliteconn` does not implement `sqldb.ListenerConnection`. Calling `db.ListenOnChannel` or `db.UnlistenChannel` returns `errors.ErrUnsupported` (and `db.IsListeningOnChannel` returns `false`).

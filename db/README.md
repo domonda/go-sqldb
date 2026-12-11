@@ -128,7 +128,11 @@ err := db.PinnedConn(ctx, func(ctx context.Context) error {
     if err := db.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
         return err
     }
-    defer db.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockID)
+    defer func() {
+        unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+        defer cancel()
+        _ = db.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockID)
+    }()
     // ... work on the pinned session; a nested db.Transaction inherits it ...
     return nil
 })

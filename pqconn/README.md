@@ -62,7 +62,11 @@ defer pinned.Close()
 if err := pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_lock($1)`, lockID); err != nil {
     return err
 }
-defer pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+defer func() {
+    unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
+    _ = pinned.Exec(unlockCtx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+}()
 // ... session-scoped work on pinned ...
 ```
 

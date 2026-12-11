@@ -50,10 +50,18 @@ if err != nil {
 }
 defer pinned.Close()
 
-if _, err := sqldb.QueryRowAs[int](ctx, pinned, nil, pinned, /*sql*/ `SELECT GET_LOCK(?, -1)`, lockName); err != nil {
+locked, err := sqldb.QueryRowAs[sql.NullInt64](ctx, pinned, nil, pinned, /*sql*/ `SELECT GET_LOCK(?, -1)`, lockName)
+if err != nil {
     return err
 }
-defer pinned.Exec(ctx, /*sql*/ `SELECT RELEASE_LOCK(?)`, lockName)
+if !locked.Valid || locked.Int64 != 1 {
+    return fmt.Errorf("failed to acquire lock %q", lockName)
+}
+defer func() {
+    unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
+    _ = pinned.Exec(unlockCtx, /*sql*/ `SELECT RELEASE_LOCK(?)`, lockName)
+}()
 // ... session-scoped work on pinned ...
 ```
 

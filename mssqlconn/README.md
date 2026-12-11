@@ -49,10 +49,17 @@ if err != nil {
 }
 defer pinned.Close()
 
+// Note: sp_getapplock reports timeout/cancel/deadlock via its return code (< 0),
+// so check the return code (e.g. via DECLARE @rc int; EXEC @rc = sp_getapplock ...; SELECT @rc)
+// when using a finite lock timeout.
 if err := pinned.Exec(ctx, /*sql*/ `EXEC sp_getapplock @Resource = @p1, @LockMode = N'Exclusive', @LockOwner = N'Session'`, lockResource); err != nil {
     return err
 }
-defer pinned.Exec(ctx, /*sql*/ `EXEC sp_releaseapplock @Resource = @p1, @LockOwner = N'Session'`, lockResource)
+defer func() {
+    unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
+    _ = pinned.Exec(unlockCtx, /*sql*/ `EXEC sp_releaseapplock @Resource = @p1, @LockOwner = N'Session'`, lockResource)
+}()
 // ... session-scoped work on pinned ...
 ```
 

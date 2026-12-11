@@ -600,7 +600,12 @@ err := db.PinnedConn(ctx, func(ctx context.Context) error {
     if err := db.Exec(ctx, /*sql*/ `SELECT pg_advisory_lock($1)`, lockID); err != nil {
         return err
     }
-    defer db.Exec(ctx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+    defer func() {
+        // Use a non-canceled context so the session lock is released even if ctx was canceled.
+        unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+        defer cancel()
+        _ = db.Exec(unlockCtx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+    }()
     // ... work on the pinned session; a nested db.Transaction inherits it ...
     return nil
 })
@@ -620,7 +625,11 @@ defer pinned.Close() // returns the session to the pool
 if err := pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_lock($1)`, lockID); err != nil {
     return err
 }
-defer pinned.Exec(ctx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+defer func() {
+    unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
+    _ = pinned.Exec(unlockCtx, /*sql*/ `SELECT pg_advisory_unlock($1)`, lockID)
+}()
 // ... work relying on the advisory lock ...
 ```
 
@@ -695,6 +704,8 @@ When a query fails, `WrapErrorWithQuery` calls `FormatQuery` to include the SQL 
    // errors now read: ... from query: UPDATE public.user
    //                  SET password_hash = $1 WHERE id = $2
    ```
+
+   > **Note:** `ConnectionWithoutPlaceholderSubstitution` wraps only the core `sqldb.Connection` interface, so optional driver interfaces (`QueryBuilder`, `UpsertQueryBuilder`, `ReturningQueryBuilder`, `ConnPinner`, `ListenerConnection`) are not forwarded through the wrapper. If you use `db` struct/upsert/update helpers with a wrapped connection, configure `db.SetQueryBuilder(...)` explicitly with your driver's builder—or prefer per-argument `sqldb.KeepSecret` instead.
 
 Custom `QueryFormatter` implementations must implement `SubstitutePlaceholders(query string, args []any) (string, error)`—most can delegate to `sqldb.SubstitutePlaceholders(f, query, args)`. On `StdQueryFormatter`, set `DisableSubstitutePlaceholders: true` to disable substitution without a wrapper.
 
@@ -862,7 +873,7 @@ user, err := sqldb.QueryRowAs[User](ctx, conn, reflector, conn, `SELECT * FROM p
 
 err = sqldb.InsertRowStruct(ctx, conn, reflector, queryBuilder, conn, &user)
 
-err = sqldb.Transaction(ctx, conn, &sql.TxOptions{ReadOnly: true}, func(tx sqldb.Connection) error {
+err = sqldb.Transaction(ctx, conn, nil, func(tx sqldb.Connection) error {
     return tx.Exec(ctx, `UPDATE public.user SET name = $1 WHERE id = $2`, "Alice", userID)
 })
 ```
