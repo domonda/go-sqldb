@@ -2,6 +2,7 @@ package sqliteconn
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"testing"
@@ -349,6 +350,248 @@ func TestDriverValuerAndSQLScanner(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "", output.data)
 	})
+
+	t.Run("multi-argument query with Valuer before remaining args", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		err := c.Exec(t.Context(),
+			/*sql*/ `CREATE TABLE multi_valuer (
+				id   INTEGER PRIMARY KEY,
+				a    TEXT,
+				b    TEXT,
+				code INTEGER
+			)`,
+		)
+		require.NoError(t, err)
+
+		err = c.Exec(t.Context(),
+			/*sql*/ `INSERT INTO multi_valuer (id, a, b, code) VALUES (?, ?, ?, ?)`,
+			1, "alpha", "beta", 42,
+		)
+		require.NoError(t, err)
+		err = c.Exec(t.Context(),
+			/*sql*/ `INSERT INTO multi_valuer (id, a, b, code) VALUES (?, ?, ?, ?)`,
+			2, "alpha", "gamma", 99,
+		)
+		require.NoError(t, err)
+
+		// Valuer at position 1 followed by plain args and another Valuer.
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT id, a, b, code FROM multi_valuer WHERE a = ? AND b = ? AND code = ?`,
+			customTextType{data: "alpha"},
+			customTextType{data: "gamma"},
+			99,
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		require.True(t, rows.Next(), "expected matching row when Valuer precedes remaining args")
+		var (
+			id   int
+			a, b customTextType
+			code int
+		)
+		require.NoError(t, rows.Scan(&id, &a, &b, &code))
+		assert.Equal(t, 2, id)
+		assert.Equal(t, "alpha", a.data)
+		assert.Equal(t, "gamma", b.data)
+		assert.Equal(t, 99, code)
+		assert.False(t, rows.Next())
+		require.NoError(t, rows.Err())
+	})
+
+	t.Run("nil Valuer followed by non-nil argument in Query", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT ? IS NULL, ?`,
+			customTextType{data: ""},
+			"after-nil",
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		require.True(t, rows.Next())
+		var isNull bool
+		var trailing string
+		require.NoError(t, rows.Scan(&isNull, &trailing))
+		assert.True(t, isNull)
+		assert.Equal(t, "after-nil", trailing)
+	})
+
+	t.Run("typed-nil pointer to value-receiver Valuer binds NULL", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		var nilNullStr *sql.NullString
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT ? IS NULL, ?`,
+			nilNullStr,
+			"after-typed-nil",
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		require.True(t, rows.Next())
+		var isNull bool
+		var trailing string
+		require.NoError(t, rows.Scan(&isNull, &trailing))
+		assert.True(t, isNull)
+		assert.Equal(t, "after-typed-nil", trailing)
+
+		require.NoError(t, c.Exec(t.Context(),
+			/*sql*/ `CREATE TABLE typed_nil_test (id INTEGER PRIMARY KEY, val TEXT)`,
+		))
+		require.NoError(t, c.Exec(t.Context(),
+			/*sql*/ `INSERT INTO typed_nil_test (id, val) VALUES (?, ?)`,
+			1, nilNullStr,
+		))
+	})
+
+	t.Run("prepared statement binds arguments after Valuer", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		require.NoError(t, c.Exec(t.Context(),
+			/*sql*/ `CREATE TABLE multi_valuer (
+				id   INTEGER PRIMARY KEY,
+				a    TEXT,
+				b    TEXT,
+				code INTEGER
+			)`,
+		))
+
+		stmt, err := c.Prepare(t.Context(),
+			/*sql*/ `INSERT INTO multi_valuer (id, a, b, code) VALUES (?, ?, ?, ?)`,
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { stmt.Close() })
+
+		require.NoError(t, stmt.Exec(t.Context(), 3, customTextType{data: "first"}, "second", 7))
+
+		affected, err := stmt.ExecRowsAffected(t.Context(), 4, customTextType{data: "third"}, customTextType{data: "fourth"}, 8)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), affected)
+
+		qStmt, err := c.Prepare(t.Context(),
+			/*sql*/ `SELECT id, b, code FROM multi_valuer WHERE a = ? AND b = ? AND code = ?`,
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { qStmt.Close() })
+
+		rows := qStmt.Query(t.Context(), customTextType{data: "first"}, "second", 7)
+		t.Cleanup(func() { rows.Close() })
+
+		require.True(t, rows.Next())
+		var (
+			id   int
+			b    string
+			code int
+		)
+		require.NoError(t, rows.Scan(&id, &b, &code))
+		assert.Equal(t, 3, id)
+		assert.Equal(t, "second", b)
+		assert.Equal(t, 7, code)
+	})
+
+	t.Run("transaction Query binds arguments after Valuer", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		require.NoError(t, c.Exec(t.Context(),
+			/*sql*/ `CREATE TABLE multi_valuer (
+				id   INTEGER PRIMARY KEY,
+				a    TEXT,
+				b    TEXT,
+				code INTEGER
+			)`,
+		))
+		require.NoError(t, c.Exec(t.Context(),
+			/*sql*/ `INSERT INTO multi_valuer (id, a, b, code) VALUES (?, ?, ?, ?)`,
+			4, "third", "fourth", 8,
+		))
+
+		tx, err := c.Begin(t.Context(), 1, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { tx.Rollback() })
+
+		rows := tx.Query(t.Context(),
+			/*sql*/ `SELECT id FROM multi_valuer WHERE a = ? AND code = ?`,
+			customTextType{data: "third"},
+			8,
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		require.True(t, rows.Next())
+		var id int
+		require.NoError(t, rows.Scan(&id))
+		assert.Equal(t, 4, id)
+	})
+
+	t.Run("Valuer error propagates without silent binding", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT ?, ?`,
+			failingValuer{},
+			"second",
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		assert.False(t, rows.Next())
+		require.Error(t, rows.Err())
+		assert.Contains(t, rows.Err().Error(), "driver.Valuer error at position 1")
+	})
+
+	t.Run("unsupported driver.Value from Valuer returns error", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT ?, ?`,
+			unsupportedValuer{},
+			"second",
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		assert.False(t, rows.Next())
+		require.Error(t, rows.Err())
+		assert.Contains(t, rows.Err().Error(), "unsupported driver.Value type at position 1")
+	})
+
+	// Generated by /gstack-ship Step 7 test coverage audit.
+	// Value: protects=sqliteconn.bindArgs rejects unsupported non-Valuer argument types with 1-based position even after a driver.Valuer arg;
+	// fails_when=the refactored default branch in bindArgs silently ignores unknown types, reports wrong position, or exits early after a Valuer;
+	// why_new=sqliteconn/connection_test.go only tests unsupported driver.Value from a Valuer, never bindArgs default arm;
+	// seam=none;
+	// no_claim=Exec and ExecRowsAffected argument handling (they use resolveDriverValueArgs instead of bindArgs)
+	t.Run("unsupported non-Valuer argument after Valuer returns error", func(t *testing.T) {
+		c := testConnection(t)
+		t.Cleanup(func() { c.Close() })
+
+		rows := c.Query(t.Context(),
+			/*sql*/ `SELECT ?, ?`,
+			customTextType{data: "ok"},
+			struct{}{},
+		)
+		t.Cleanup(func() { rows.Close() })
+
+		assert.False(t, rows.Next())
+		require.Error(t, rows.Err())
+		assert.Contains(t, rows.Err().Error(), "unsupported argument type at position 2: struct {}")
+	})
+}
+
+type failingValuer struct{}
+
+func (failingValuer) Value() (driver.Value, error) {
+	return nil, fmt.Errorf("boom")
+}
+
+type unsupportedValuer struct{}
+
+func (unsupportedValuer) Value() (driver.Value, error) {
+	return struct{}{}, nil
 }
 
 // Helper functions
