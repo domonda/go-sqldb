@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -310,18 +311,30 @@ func bindArgs(stmt *sqlite.Stmt, args []any) error {
 			stmt.BindText(pos, v)
 		case []byte:
 			stmt.BindBytes(pos, v)
-		default:
-			if valuer, ok := arg.(driver.Valuer); ok {
-				val, err := valuer.Value()
-				if err != nil {
-					return fmt.Errorf("driver.Valuer error at position %d: %w", pos, err)
-				}
-				return bindDriverValue(stmt, pos, val)
+		case driver.Valuer:
+			val, err := callValuerValue(v)
+			if err != nil {
+				return fmt.Errorf("driver.Valuer error at position %d: %w", pos, err)
 			}
+			if err := bindDriverValue(stmt, pos, val); err != nil {
+				return err
+			}
+		default:
 			return fmt.Errorf("unsupported argument type at position %d: %T", pos, arg)
 		}
 	}
 	return nil
+}
+
+var valuerReflectType = reflect.TypeFor[driver.Valuer]()
+
+// callValuerValue invokes v.Value() safely, returning (nil, nil) for a typed-nil
+// pointer to a value-receiver driver.Valuer (matching database/sql/driver.callValuerValue).
+func callValuerValue(v driver.Valuer) (driver.Value, error) {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() && rv.Type().Elem().Implements(valuerReflectType) {
+		return nil, nil
+	}
+	return v.Value()
 }
 
 // resolveDriverValueArgs resolves any driver.Valuer arguments to their
@@ -330,7 +343,7 @@ func resolveDriverValueArgs(args []any) ([]any, error) {
 	resolved := make([]any, len(args))
 	for i, arg := range args {
 		if valuer, ok := arg.(driver.Valuer); ok {
-			val, err := valuer.Value()
+			val, err := callValuerValue(valuer)
 			if err != nil {
 				return nil, fmt.Errorf("driver.Valuer error at position %d: %w", i+1, err)
 			}
