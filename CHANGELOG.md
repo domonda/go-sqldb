@@ -12,6 +12,26 @@ The driver sub-modules (`pqconn`, `mysqlconn`, `mssqlconn`, `sqliteconn`,
 `oraconn`) are tagged separately as `<module>/vX.Y.Z` and released in lockstep
 with the root module.
 
+## [v1.4.4] - 2026-12-12
+
+Driver bug fixes for PostgreSQL read-only pools and SQLite multi-argument queries
+with `driver.Valuer` parameters.
+
+[Diff](https://github.com/domonda/go-sqldb/compare/v1.4.3...v1.4.4)
+
+### Fixed
+
+- **PostgreSQL read-only pools (`pqconn`)**: Opening a connection with
+  `Config.ReadOnly = true` now sets `default_transaction_read_only=on` via the
+  connection DSN startup parameters instead of executing a session-scoped `SET`
+  statement on one pooled connection, so every connection opened by the pool
+  enforces read-only mode without mutating the caller's `Config.Extra` map.
+- **SQLite `driver.Valuer` parameter binding (`sqliteconn`)**: Queries,
+  prepared statements, and transactions now bind all arguments following a
+  `driver.Valuer` parameter instead of returning early after the first one, and
+  safely bind typed-nil pointers to value-receiver `driver.Valuer` types (such
+  as `(*sql.NullString)(nil)`) as SQL `NULL`.
+
 ## [v1.4.3] - 2026-12-11
 
 Documentation readability and accuracy improvements across all packages and
@@ -390,6 +410,7 @@ connection management (`db` package), struct-to-row mapping, the PostgreSQL
 (`sqliteconn`) drivers, the `mockconn` test driver (`MockRows`,
 `MockStructRows`), and the `ErrQueryCanceled` sentinel.
 
+[v1.4.4]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.4
 [v1.4.3]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.3
 [v1.4.2]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.2
 [v1.4.1]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.1
