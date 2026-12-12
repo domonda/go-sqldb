@@ -33,7 +33,7 @@ defer conn.Close()
 
 ### Read-only connections
 
-Set `config.ReadOnly = true` to run `SET default_transaction_read_only = on` and verify `SHOW transaction_read_only` before returning the connection.
+Set `config.ReadOnly = true` to configure `default_transaction_read_only=on` via the connection DSN parameters (so every pooled connection inherits read-only mode) and verify `SHOW transaction_read_only` before returning the connection.
 
 ## LISTEN/NOTIFY
 

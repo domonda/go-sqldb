@@ -1,0 +1,22 @@
+{
+  "$schema": "https://github.com/garrytan/gstack/blob/main/docs/pregate.md#pregate-v1",
+  "runner": "for d in $(for f in {files}; do dirname \"$f\"; done | sort -u); do (cd \"$d\" && go test -p 1 -count=1 .) || exit $?; done",
+  "dependencies": {
+    "*.go": ["config_test.go"],
+    "conntest/*.go": [
+      "sqliteconn/conntest_test.go",
+      "pqconn/test/conntest_test.go",
+      "mysqlconn/test/conntest_test.go",
+      "mssqlconn/test/conntest_test.go",
+      "oraconn/test/conntest_test.go"
+    ],
+    "db/*.go": ["db/context_test.go"],
+    "information/*.go": ["information/types_test.go"],
+    "postgres/*.go": ["postgres/querybuilder_test.go"],
+    "pqconn/*.go": ["pqconn/connection_test.go", "pqconn/test/conntest_test.go"],
+    "sqliteconn/*.go": ["sqliteconn/connection_test.go"],
+    "mysqlconn/*.go": ["mysqlconn/connection_test.go", "mysqlconn/test/conntest_test.go"],
+    "mssqlconn/*.go": ["mssqlconn/connection_test.go", "mssqlconn/test/conntest_test.go"],
+    "oraconn/*.go": ["oraconn/queryformatter_test.go", "oraconn/test/conntest_test.go"]
+  }
+}

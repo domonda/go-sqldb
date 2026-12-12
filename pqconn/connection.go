@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,19 +26,17 @@ func Connect(ctx context.Context, config *sqldb.Config) (sqldb.Connection, error
 		return nil, fmt.Errorf(`invalid driver %q, expected %q`, config.Driver, Driver)
 	}
 
-	db, err := config.Connect(ctx)
+	db, err := connectConfig(config).Connect(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	if config.ReadOnly {
-		_, err = db.ExecContext(ctx, `SET default_transaction_read_only = on`)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("failed to set default_transaction_read_only: %w", err), db.Close())
-		}
-		// transaction_read_only should be on after setting default_transaction_read_only
+		// transaction_read_only should be on via the default_transaction_read_only startup parameter
 		var readOnlyMode string
-		err = db.QueryRowContext(ctx, `SHOW transaction_read_only`).Scan(&readOnlyMode)
+		err = db.QueryRowContext(ctx,
+			/*sql*/ `SHOW transaction_read_only`,
+		).Scan(&readOnlyMode)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("failed to check read-only mode: %w", err), db.Close())
 		}
@@ -47,6 +46,26 @@ func Connect(ctx context.Context, config *sqldb.Config) (sqldb.Connection, error
 	}
 
 	return &connection{db: db, config: config}, nil
+}
+
+// connectConfig returns a shallow copy of config with PostgreSQL startup
+// parameters derived from config fields (such as default_transaction_read_only=on
+// when ReadOnly is true) so every connection opened by the pool inherits them,
+// without mutating the caller's Config or its Extra map.
+func connectConfig(config *sqldb.Config) *sqldb.Config {
+	if !config.ReadOnly {
+		return config
+	}
+	cfg := *config
+	cfg.Extra = make(map[string]string, len(config.Extra)+1)
+	for k, v := range config.Extra {
+		if strings.EqualFold(k, "default_transaction_read_only") {
+			continue
+		}
+		cfg.Extra[k] = v
+	}
+	cfg.Extra["default_transaction_read_only"] = "on"
+	return &cfg
 }
 
 // MustConnect creates a new sqldb.Connection using the passed sqldb.Config

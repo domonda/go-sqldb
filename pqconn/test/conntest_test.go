@@ -12,11 +12,11 @@ import (
 	"github.com/domonda/go-sqldb/pqconn"
 )
 
-func pqConnect(t *testing.T) sqldb.Connection {
+func pqConfig(t *testing.T) *sqldb.Config {
 	t.Helper()
 	port, err := strconv.ParseUint(postgresPort, 10, 16)
 	require.NoError(t, err)
-	config := &sqldb.Config{
+	return &sqldb.Config{
 		Driver:   "postgres",
 		Host:     postgresHost,
 		Port:     uint16(port),
@@ -25,7 +25,11 @@ func pqConnect(t *testing.T) sqldb.Connection {
 		Database: dbName,
 		Extra:    map[string]string{"sslmode": "disable"},
 	}
-	conn, err := pqconn.Connect(t.Context(), config)
+}
+
+func pqConnect(t *testing.T) sqldb.Connection {
+	t.Helper()
+	conn, err := pqconn.Connect(t.Context(), pqConfig(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
 	return conn
