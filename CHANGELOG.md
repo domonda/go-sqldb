@@ -14,8 +14,9 @@ with the root module.
 
 ## [v1.5.0] - 2026-12-13
 
-Keep queries and their arguments out of errors entirely, and scan a query
-result into a struct pointer you already allocated.
+Keep SQL statements and their formatted arguments out of query errors with a
+new connection wrapper, and scan a query result into a struct pointer you
+already allocated.
 
 [Diff](https://github.com/domonda/go-sqldb/compare/v1.4.4...v1.5.0)
 
