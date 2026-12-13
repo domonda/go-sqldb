@@ -132,14 +132,16 @@ type Connection interface {
 // a [Connection] whose arguments may contain secrets that must not leak into
 // error logs, and pass the result to sqldb functions or to db.SetConn.
 //
-// The wrapper persists across [Connection.Begin] so that transactions
-// started from the wrapped connection inherit the no-substitution behavior.
+// The wrapper persists across [Connection.Begin] so transactions started from
+// it inherit the no-substitution behavior, and forwards [QueryInErrorsOmitter]
+// from conn so it can be combined with [ConnectionWithoutQueryInErrors] in
+// either order. Wrapping an already wrapped connection returns it unchanged.
 //
-// The returned Connection exposes only the [Connection] method set, so
-// optional interfaces of conn like [ConnPinner], [ListenerConnection] and
+// The returned [Connection] exposes only the core [Connection] method set, so
+// optional interfaces of conn such as [ConnPinner], [ListenerConnection], and
 // [QueryBuilder] are not available on it. Passing it to db.SetConn therefore
-// also disables the driver's own query builder, falling back to the one
-// configured with db.SetQueryBuilder.
+// falls back to the query builder configured via db.SetQueryBuilder, whose
+// [StdReturningQueryBuilder] default does not implement [UpsertQueryBuilder].
 func ConnectionWithoutPlaceholderSubstitution(conn Connection) Connection {
 	if _, ok := conn.(connectionWithoutPlaceholderSubstitution); ok {
 		return conn
@@ -179,26 +181,24 @@ func (c connectionWithoutPlaceholderSubstitution) Begin(ctx context.Context, id 
 
 // ConnectionWithoutQueryInErrors returns a [Connection] that wraps conn and
 // implements [QueryInErrorsOmitter] so that errors from queries executed with
-// it are not wrapped with the query by [WrapErrorWithQuery]. Use this when a
-// connection carries arguments or statements that must not reach error
-// messages or logs at all, and pass the result to sqldb functions or to
-// db.SetConn.
+// it are not wrapped with the query by [WrapErrorWithQueryIfConfigured]. Use
+// this when neither SQL statements nor their arguments may appear in error
+// messages or logs, and pass the result to sqldb functions or to db.SetConn.
 //
 // This is stricter than [ConnectionWithoutPlaceholderSubstitution], which
-// keeps the query in the error message but leaves the placeholders unresolved
-// instead of substituting the argument values. Use that one to keep queries
-// readable in errors while withholding only their arguments.
+// keeps the SQL statement in error messages while leaving placeholders
+// unresolved. Both wrappers can be combined in either order.
 //
-// The wrapper persists across [Connection.Begin] so that transactions
-// started from the wrapped connection inherit the behavior.
+// The wrapper persists across [Connection.Begin] so transactions started from
+// it inherit the behavior. Wrapping an already wrapped connection returns it
+// unchanged.
 //
-// Like [ConnectionWithoutPlaceholderSubstitution], the returned Connection
-// exposes only the [Connection] method set, so optional interfaces of conn
-// like [ConnPinner], [ListenerConnection] and [QueryBuilder] are not
-// available on it. Passing it to db.SetConn therefore also disables the
-// driver's own query builder, falling back to the one configured with
-// db.SetQueryBuilder, whose StdReturningQueryBuilder default does not
-// implement [UpsertQueryBuilder].
+// Like [ConnectionWithoutPlaceholderSubstitution], the returned [Connection]
+// exposes only the core [Connection] method set, so optional interfaces of
+// conn such as [ConnPinner], [ListenerConnection], and [QueryBuilder] are not
+// available on it. Passing it to db.SetConn therefore falls back to the query
+// builder configured via db.SetQueryBuilder, whose [StdReturningQueryBuilder]
+// default does not implement [UpsertQueryBuilder].
 func ConnectionWithoutQueryInErrors(conn Connection) Connection {
 	if _, ok := conn.(connectionWithoutQueryInErrors); ok {
 		return conn

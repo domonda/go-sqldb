@@ -452,6 +452,7 @@ Thin wrappers over `sqldb.Information` resolving the connection from `ctx`. Vend
 | ------------------------------------------ | -------------------------------------------------------------- |
 | `ReplaceErrNoRows(err, replacement) error` | Replace `sql.ErrNoRows` with a custom error or `nil`           |
 | `IsOtherThanErrNoRows(err) bool`           | Reports whether `err` is non-nil and does not wrap `ErrNoRows` |
+| `UnwrapErrorWithQuery(err) error`          | Strip query wrapping from `err` while keeping sibling errors   |
 
 ### Other
 
