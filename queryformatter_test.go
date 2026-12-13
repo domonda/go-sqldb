@@ -463,4 +463,34 @@ func TestConnectionWrappersCombined(t *testing.T) {
 		assert.Contains(t, execErr.Error(), "INSERT INTO invoice")
 		assert.NotContains(t, execErr.Error(), "secret invoice")
 	})
+
+	// Value: protects=the placeholder wrapper forwards the value returned by
+	// the wrapped connection's OmitQueryInErrors, not just whether it implements
+	// QueryInErrorsOmitter; fails_when=the forwarding is simplified to
+	// `_, ok := c.Connection.(QueryInErrorsOmitter); return ok`; why_new=the
+	// other subtests only wrap connections that either don't implement the
+	// interface or always return true, so that simplification passes them;
+	// seam=none; no_claim=how a connection decides its OmitQueryInErrors value.
+	t.Run("placeholder wrapper forwards an opt-in of the wrapped connection", func(t *testing.T) {
+		// A connection may implement QueryInErrorsOmitter and still decide
+		// to keep queries in errors, like WrapErrorWithQueryIfConfigured
+		// honors for a QueryFormatter. Wrapping it must not flip that.
+		conn := ConnectionWithoutPlaceholderSubstitution(keepQueryConn{base})
+
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.False(t, omitter.OmitQueryInErrors())
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Contains(t, execErr.Error(), "INSERT INTO invoice")
+	})
 }
+
+// keepQueryConn is a Connection that implements QueryInErrorsOmitter
+// but opts in to queries in errors.
+type keepQueryConn struct {
+	*MockConn
+}
+
+func (keepQueryConn) OmitQueryInErrors() bool { return false }

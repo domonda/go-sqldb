@@ -83,6 +83,40 @@ func TestRow_Scan_StructPointerPointer(t *testing.T) {
 	}
 }
 
+// Value: protects=the documented Row.Scan promise that a non-nil struct
+// behind a pointer to pointer is scanned in place without being reset, so
+// fields without a result column keep their values; fails_when=scanStruct
+// zeroes the struct or replaces the caller's struct pointer with a fresh
+// allocation before scanning; why_new=TestRow_Scan_StructPointerPointer starts
+// from a zero struct and selects every field, so a reset is invisible to it;
+// seam=none; no_claim=what happens to fields of a struct when the scan fails.
+//
+// Callers rely on this to fill a partially loaded struct from a query that
+// selects only some of its columns.
+func TestRow_Scan_StructPointerPointerKeepsUnselectedFields(t *testing.T) {
+	rows := NewMockRows("id", "name").
+		WithRow(int64(42), "Bob")
+	row := NewRow(rows, NewTaggedStructReflector(), testFormatter, "SELECT id, name FROM users", nil)
+
+	user := &rowScanUser{Name: "Alice", Active: true}
+	callerStruct := user
+	if err := row.Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	if user != callerStruct {
+		t.Error("user: the caller's struct pointer was replaced, want it scanned in place")
+	}
+	if user.ID != 42 {
+		t.Errorf("ID: got %d, want 42", user.ID)
+	}
+	if user.Name != "Bob" {
+		t.Errorf("Name: got %q, want %q", user.Name, "Bob")
+	}
+	if !user.Active {
+		t.Error("Active: got false, want the unselected field to keep true")
+	}
+}
+
 // TestRow_Scan_NilStructPointerAllocated verifies the documented promise that
 // the pointed to struct pointer is allocated when it is nil, so that callers
 // can write `var s *Struct; row.Scan(&s)` without allocating s themselves.
