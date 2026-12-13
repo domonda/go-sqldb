@@ -29,10 +29,13 @@ result into a struct pointer you already allocated.
   would otherwise put its payload, such as an extracted invoice, into the error
   message and from there into the logs. Like the placeholder wrapper it
   persists across `Connection.Begin`, and wrapping an already wrapped
-  connection returns it unchanged. Both wrappers expose only the `Connection`
-  method set, so optional interfaces of the wrapped connection such as
-  `QueryBuilder`, `ConnPinner` and `ListenerConnection` are not available on
-  the result. (`53d5c04`, `6444d85`)
+  connection returns it unchanged. It combines with the placeholder wrapper in
+  either order: `ConnectionWithoutPlaceholderSubstitution` forwards the
+  `OmitQueryInErrors` decision of the connection it wraps, so applying it last
+  no longer brings the query back into errors. Both wrappers expose only the
+  `Connection` method set, so optional interfaces of the wrapped connection
+  such as `QueryBuilder`, `ConnPinner` and `ListenerConnection` are not
+  available on the result. (`53d5c04`, `6444d85`)
 - `sqldb.QueryInErrorsOmitter` interface and the
   `sqldb.WrapErrorWithQueryIfConfigured` function that consults it on the
   passed `QueryFormatter`. A custom `QueryFormatter` can implement

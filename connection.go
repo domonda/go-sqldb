@@ -155,6 +155,16 @@ func (c connectionWithoutPlaceholderSubstitution) SubstitutePlaceholders(query s
 	return query, nil
 }
 
+// OmitQueryInErrors implements the [QueryInErrorsOmitter] interface by
+// forwarding the decision of the wrapped connection. [QueryInErrorsOmitter]
+// is not part of the [Connection] method set, so without this forwarding
+// wrapping a [ConnectionWithoutQueryInErrors] result would silently bring
+// the query back into error messages.
+func (c connectionWithoutPlaceholderSubstitution) OmitQueryInErrors() bool {
+	omitter, ok := c.Connection.(QueryInErrorsOmitter)
+	return ok && omitter.OmitQueryInErrors()
+}
+
 // Begin overrides the embedded Connection's Begin so the returned transaction
 // stays wrapped: without this override the wrapper would only protect queries
 // executed directly on it, while queries inside transactions would substitute

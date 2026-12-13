@@ -410,21 +410,57 @@ func TestConnectionWrappersCombined(t *testing.T) {
 		assert.Equal(t, "mock exec error", execErr.Error())
 	})
 
-	t.Run("placeholder wrapper outermost loses the query omission", func(t *testing.T) {
-		// Known limitation: connectionWithoutPlaceholderSubstitution embeds
-		// the Connection interface, which does not contain
-		// OmitQueryInErrors, so the method of the inner wrapper is not
-		// promoted and the stricter opt-out silently degrades to the
-		// weaker one. Apply ConnectionWithoutQueryInErrors last.
+	t.Run("placeholder wrapper outermost keeps both behaviors", func(t *testing.T) {
+		// OmitQueryInErrors is not part of the Connection method set, so it
+		// is not promoted from the inner wrapper. The placeholder wrapper
+		// forwards it explicitly, which makes the composition order
+		// irrelevant.
 		conn := ConnectionWithoutPlaceholderSubstitution(ConnectionWithoutQueryInErrors(base))
 
-		_, isOmitter := conn.(QueryInErrorsOmitter)
-		assert.False(t, isOmitter)
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.True(t, omitter.OmitQueryInErrors())
+
+		q, err := conn.SubstitutePlaceholders("SELECT $1", []any{42})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT $1", q)
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("placeholder wrapper outermost keeps both behaviors in transactions", func(t *testing.T) {
+		// The placeholder wrapper's Begin wraps the transaction returned by
+		// the inner wrapper's Begin, which is itself wrapped, so the
+		// forwarded opt-out must survive into the transaction.
+		conn := ConnectionWithoutPlaceholderSubstitution(ConnectionWithoutQueryInErrors(base))
+
+		tx, err := conn.Begin(t.Context(), 1, nil)
+		require.NoError(t, err)
+
+		omitter, isOmitter := tx.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.True(t, omitter.OmitQueryInErrors())
+
+		execErr := Exec(t.Context(), tx, tx, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("placeholder wrapper alone does not omit the query", func(t *testing.T) {
+		// The forwarded OmitQueryInErrors must report false when the
+		// wrapped connection does not opt out, so the placeholder wrapper
+		// on its own keeps the query in errors and withholds only the args.
+		conn := ConnectionWithoutPlaceholderSubstitution(base)
+
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.False(t, omitter.OmitQueryInErrors())
 
 		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
 		require.Error(t, execErr)
 		assert.Contains(t, execErr.Error(), "INSERT INTO invoice")
-		// The argument itself is still withheld by the placeholder wrapper.
 		assert.NotContains(t, execErr.Error(), "secret invoice")
 	})
 }
