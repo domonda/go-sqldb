@@ -351,7 +351,27 @@ func TestUnwrapErrorWithQuery(t *testing.T) {
 		assert.ErrorIs(t, unwrapped, original)
 		assert.NotContains(t, unwrapped.Error(), "secret invoice")
 	})
+
+	t.Run("custom As wrapper without Unwrap still strips query", func(t *testing.T) {
+		// An error type that delegates errors.As via As(any) bool without
+		// implementing Unwrap() matches errors.AsType[errWithQuery]; it must
+		// still have the query stripped instead of being returned unchanged.
+		wrapped := WrapErrorWithQuery(original, "INSERT INTO invoice VALUES ($1)", []any{"secret invoice"}, formatter)
+		outer := asOnlyError{cause: wrapped}
+		require.Contains(t, outer.Error(), "secret invoice")
+
+		unwrapped := UnwrapErrorWithQuery(outer)
+		assert.Same(t, original, unwrapped)
+		assert.NotContains(t, unwrapped.Error(), "secret invoice")
+	})
 }
+
+type asOnlyError struct {
+	cause error
+}
+
+func (e asOnlyError) Error() string      { return "outer: " + e.cause.Error() }
+func (e asOnlyError) As(target any) bool { return errors.As(e.cause, target) }
 
 // keepQueryFormatter implements QueryInErrorsOmitter but opts in to
 // queries in errors, covering the false case of the interface.
