@@ -202,18 +202,97 @@ func (e ErrExclusionViolation) Unwrap() error {
 	return ErrIntegrityConstraintViolation{Constraint: e.Constraint}
 }
 
+// QueryInErrorsOmitter can be implemented by a [QueryFormatter] to opt out
+// of errors being wrapped with the query they originated from.
+// [WrapErrorWithQueryIfConfigured] returns errors unchanged when the
+// passed [QueryFormatter] implements this interface
+// and OmitQueryInErrors returns true.
+//
+// Use [ConnectionWithoutQueryInErrors] to wrap an existing [Connection]
+// instead of implementing this interface manually.
+type QueryInErrorsOmitter interface {
+	// OmitQueryInErrors returns true if errors must not be
+	// wrapped with the query they originated from.
+	OmitQueryInErrors() bool
+}
+
 // WrapErrorWithQuery wraps an error with a formatted query
 // if the error was not already wrapped with a query.
 // If the passed error is nil, then nil will be returned.
+//
+// Use [WrapErrorWithQueryIfConfigured] to respect a queryFmt that
+// is configured to omit queries in errors, and
+// [UnwrapErrorWithQuery] to remove the query from an error again.
 func WrapErrorWithQuery(err error, query string, args []any, queryFmt QueryFormatter) error {
 	if err == nil {
 		return nil
 	}
-	var wrapped errWithQuery
-	if errors.As(err, &wrapped) {
+	if _, ok := errors.AsType[errWithQuery](err); ok {
 		return err // already wrapped
 	}
 	return errWithQuery{err, query, args, queryFmt}
+}
+
+// WrapErrorWithQueryIfConfigured calls [WrapErrorWithQuery] unless queryFmt
+// implements [QueryInErrorsOmitter] and OmitQueryInErrors returns true,
+// in which case err is returned unchanged.
+//
+// This is the variant used by the query, exec, insert, update, upsert, and
+// delete functions in this package, so a [Connection] wrapped with
+// [ConnectionWithoutQueryInErrors] omits queries from their errors.
+// Driver implementations of [Information] query the catalog through the
+// unwrapped connection, so their errors may still include the catalog query.
+//
+// An err that already carries a query from another QueryFormatter is returned
+// unchanged; call [UnwrapErrorWithQuery] to strip it.
+func WrapErrorWithQueryIfConfigured(err error, query string, args []any, queryFmt QueryFormatter) error {
+	if omitter, ok := queryFmt.(QueryInErrorsOmitter); ok && omitter.OmitQueryInErrors() {
+		return err
+	}
+	return WrapErrorWithQuery(err, query, args, queryFmt)
+}
+
+// UnwrapErrorWithQuery strips the query added by [WrapErrorWithQuery] from err,
+// or returns err unchanged if no query-wrapped error is present in its error
+// tree. Passing nil returns nil.
+//
+// The query-wrapped error is located with [errors.AsType], so it is also
+// stripped when wrapped further (for example via [fmt.Errorf] with %w).
+// Any outer single-error wrapper around it is discarded along with the query,
+// because its formatted message already embeds the query.
+//
+// A multi-error that joins a query-wrapped error with independent errors—such
+// as the ROLLBACK error of a failed transaction—is rebuilt with [errors.Join]
+// from its stripped branches so [errors.Is] still finds those independent
+// errors. The joining error's own message (such as a multi-%w [fmt.Errorf]
+// format string) is discarded because it already contains the query.
+func UnwrapErrorWithQuery(err error) error {
+	wrapped, ok := errors.AsType[errWithQuery](err)
+	if !ok {
+		return err // no query to remove, also covers err == nil
+	}
+	if w, ok := err.(errWithQuery); ok {
+		return UnwrapErrorWithQuery(w.err)
+	}
+	// err wraps a query-wrapped error, so its own message contains the query
+	// and err itself can't be returned.
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		// Rebuild the join from the stripped branches instead of
+		// returning only the one that carried the query.
+		branches := joined.Unwrap()
+		stripped := make([]error, len(branches))
+		for i, branch := range branches {
+			stripped[i] = UnwrapErrorWithQuery(branch)
+		}
+		return errors.Join(stripped...)
+	}
+	if unary, ok := err.(interface{ Unwrap() error }); ok {
+		return UnwrapErrorWithQuery(unary.Unwrap())
+	}
+	// Fallback when err matched via a custom As(any) bool method without
+	// implementing Unwrap: return the unwrapped inner error so the query is
+	// still removed.
+	return UnwrapErrorWithQuery(wrapped.err)
 }
 
 type errWithQuery struct {

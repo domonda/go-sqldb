@@ -12,6 +12,52 @@ The driver sub-modules (`pqconn`, `mysqlconn`, `mssqlconn`, `sqliteconn`,
 `oraconn`) are tagged separately as `<module>/vX.Y.Z` and released in lockstep
 with the root module.
 
+## [v1.5.0] - 2026-12-13
+
+Keep SQL statements and their formatted arguments out of query errors with a
+new connection wrapper, and scan a query result into a struct pointer you
+already allocated.
+
+[Diff](https://github.com/domonda/go-sqldb/compare/v1.4.4...v1.5.0)
+
+### Added
+
+- **`sqldb.ConnectionWithoutQueryInErrors(conn)`**: Wraps a `Connection` so
+  errors from its queries carry neither the SQL statement nor its formatted
+  arguments—the strictest redaction layer above `sqldb.KeepSecret` and
+  `sqldb.ConnectionWithoutPlaceholderSubstitution`. The driver's own error
+  message is kept and can contain argument values, and schema introspection
+  errors still include their catalog query. Persists across
+  `Connection.Begin`, is idempotent when applied repeatedly, and combines with
+  `ConnectionWithoutPlaceholderSubstitution` in either order (the placeholder
+  wrapper now forwards `OmitQueryInErrors`). Both wrappers expose only the core
+  `Connection` method set, so optional interfaces (`QueryBuilder`, `ConnPinner`,
+  `PinnedConnection`, `ListenerConnection`) are not forwarded through them.
+- **`sqldb.QueryInErrorsOmitter` and `sqldb.WrapErrorWithQueryIfConfigured`**:
+  Lets custom `QueryFormatter` implementations opt out of query wrapping via
+  `OmitQueryInErrors() bool`. All query, exec, insert, update, upsert, delete,
+  row, and prepared-statement helpers now wrap errors through
+  `WrapErrorWithQueryIfConfigured`, while `WrapErrorWithQuery` continues to
+  wrap unconditionally.
+- **`sqldb.UnwrapErrorWithQuery(err)` and `db.UnwrapErrorWithQuery(err)`**:
+  Strips the query added by `WrapErrorWithQuery` from an error (or returns it
+  unchanged if it carries no query). Uses `errors.AsType` to handle errors
+  wrapped further with `%w`. Outer single-error wrappers around the
+  query-wrapped error are discarded with the query, while multi-errors joining
+  it with independent errors (such as a failed transaction's `ROLLBACK` error)
+  are rebuilt with `errors.Join` from their stripped branches so `errors.Is`
+  still finds sibling errors.
+
+### Fixed
+
+- **`sqldb.Row.Scan` with pointer-to-pointer struct destinations**: `Row.Scan`
+  now accepts a pointer to an already allocated struct pointer (for example
+  `company := &Company{}; db.QueryRow(ctx, query).Scan(&company)`) instead of
+  failing with `scanStruct expected struct or pointer to struct but got **T`.
+  A nil inner struct pointer is still allocated and assigned only after a
+  successful scan, while a non-nil one is scanned into in place without being
+  reset first so unmentioned fields keep their existing values.
+
 ## [v1.4.4] - 2026-12-12
 
 Driver bug fixes for PostgreSQL read-only pools and SQLite multi-argument queries
@@ -410,6 +456,7 @@ connection management (`db` package), struct-to-row mapping, the PostgreSQL
 (`sqliteconn`) drivers, the `mockconn` test driver (`MockRows`,
 `MockStructRows`), and the `ErrQueryCanceled` sentinel.
 
+[v1.5.0]: https://github.com/domonda/go-sqldb/releases/tag/v1.5.0
 [v1.4.4]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.4
 [v1.4.3]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.3
 [v1.4.2]: https://github.com/domonda/go-sqldb/releases/tag/v1.4.2

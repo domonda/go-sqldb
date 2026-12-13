@@ -132,9 +132,22 @@ type Connection interface {
 // a [Connection] whose arguments may contain secrets that must not leak into
 // error logs, and pass the result to sqldb functions or to db.SetConn.
 //
-// The wrapper persists across [Connection.Begin] so that transactions
-// started from the wrapped connection inherit the no-substitution behavior.
+// The wrapper persists across [Connection.Begin] so transactions started from
+// it inherit the no-substitution behavior, and forwards [QueryInErrorsOmitter]
+// from conn so it can be combined with [ConnectionWithoutQueryInErrors] in
+// either order. Wrapping an already wrapped connection returns it unchanged.
+//
+// The returned [Connection] exposes only the core [Connection] method set, so
+// optional interfaces of conn such as [ConnPinner], [ListenerConnection],
+// [PinnedConnection], and [QueryBuilder] are not available on it. Passing it
+// to db.SetConn therefore falls back to the query builder configured via
+// db.SetQueryBuilder, whose [StdReturningQueryBuilder] default does not
+// implement [UpsertQueryBuilder], and db.PinnedConn no longer recognizes a
+// wrapped pinned connection as pinned.
 func ConnectionWithoutPlaceholderSubstitution(conn Connection) Connection {
+	if _, ok := conn.(connectionWithoutPlaceholderSubstitution); ok {
+		return conn
+	}
 	return connectionWithoutPlaceholderSubstitution{Connection: conn}
 }
 
@@ -144,6 +157,16 @@ type connectionWithoutPlaceholderSubstitution struct {
 
 func (c connectionWithoutPlaceholderSubstitution) SubstitutePlaceholders(query string, args []any) (string, error) {
 	return query, nil
+}
+
+// OmitQueryInErrors implements the [QueryInErrorsOmitter] interface by
+// forwarding the decision of the wrapped connection. [QueryInErrorsOmitter]
+// is not part of the [Connection] method set, so without this forwarding
+// wrapping a [ConnectionWithoutQueryInErrors] result would silently bring
+// the query back into error messages.
+func (c connectionWithoutPlaceholderSubstitution) OmitQueryInErrors() bool {
+	omitter, ok := c.Connection.(QueryInErrorsOmitter)
+	return ok && omitter.OmitQueryInErrors()
 }
 
 // Begin overrides the embedded Connection's Begin so the returned transaction
@@ -156,6 +179,62 @@ func (c connectionWithoutPlaceholderSubstitution) Begin(ctx context.Context, id 
 		return nil, err
 	}
 	return connectionWithoutPlaceholderSubstitution{Connection: tx}, nil
+}
+
+// ConnectionWithoutQueryInErrors returns a [Connection] that wraps conn and
+// implements [QueryInErrorsOmitter] so that errors from queries executed with
+// it are not wrapped with the query by [WrapErrorWithQueryIfConfigured]. Use
+// this when neither SQL statements nor their formatted arguments may appear
+// in error messages or logs, and pass the result to db.SetConn or to sqldb
+// functions.
+//
+// The sqldb functions decide by the [QueryFormatter] argument, not by the
+// connection argument, so pass the wrapped connection as both, as the db
+// package does.
+//
+// The message of the driver error itself is passed through unchanged and can
+// contain argument values, for example MySQL's "Duplicate entry '<value>'"
+// for a unique violation or PostgreSQL's invalid input syntax errors.
+//
+// This is stricter than [ConnectionWithoutPlaceholderSubstitution], which
+// keeps the SQL statement in error messages while leaving placeholders
+// unresolved. Both wrappers can be combined in either order.
+//
+// The wrapper persists across [Connection.Begin] so transactions started from
+// it inherit the behavior. Wrapping an already wrapped connection returns it
+// unchanged.
+//
+// Like [ConnectionWithoutPlaceholderSubstitution], the returned [Connection]
+// exposes only the core [Connection] method set, so optional interfaces of
+// conn such as [ConnPinner], [ListenerConnection], [PinnedConnection], and
+// [QueryBuilder] are not available on it. Passing it to db.SetConn therefore
+// falls back to the query builder configured via db.SetQueryBuilder, whose
+// [StdReturningQueryBuilder] default does not implement [UpsertQueryBuilder],
+// and db.PinnedConn no longer recognizes a wrapped pinned connection as pinned.
+func ConnectionWithoutQueryInErrors(conn Connection) Connection {
+	if _, ok := conn.(connectionWithoutQueryInErrors); ok {
+		return conn
+	}
+	return connectionWithoutQueryInErrors{Connection: conn}
+}
+
+type connectionWithoutQueryInErrors struct {
+	Connection
+}
+
+// OmitQueryInErrors implements the [QueryInErrorsOmitter] interface.
+func (connectionWithoutQueryInErrors) OmitQueryInErrors() bool { return true }
+
+// Begin overrides the embedded Connection's Begin so the returned transaction
+// stays wrapped: without this override the wrapper would only protect queries
+// executed directly on it, while errors from queries inside transactions would
+// be wrapped with the query as usual.
+func (c connectionWithoutQueryInErrors) Begin(ctx context.Context, id uint64, opts *sql.TxOptions) (Connection, error) {
+	tx, err := c.Connection.Begin(ctx, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return connectionWithoutQueryInErrors{Connection: tx}, nil
 }
 
 // ConnPinner is implemented by Connections that can check out one dedicated

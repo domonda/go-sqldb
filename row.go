@@ -29,7 +29,7 @@ func NewRow(rows Rows, reflector StructReflector, queryFmt QueryFormatter, query
 func (r *Row) Columns() ([]string, error) {
 	cols, err := r.rows.Columns()
 	if err != nil {
-		return nil, WrapErrorWithQuery(err, r.query, r.args, r.queryFmt)
+		return nil, WrapErrorWithQueryIfConfigured(err, r.query, r.args, r.queryFmt)
 	}
 	return cols, nil
 }
@@ -40,11 +40,18 @@ func (r *Row) Columns() ([]string, error) {
 // Except when a single destination argument is passed that is a pointer to a struct
 // that does not implement sql.Scanner, then the column values of the row
 // are scanned into the corresponding struct fields.
+//
+// A pointer to a pointer to such a struct (for example **MyStruct) is also
+// accepted: a nil inner pointer is allocated and assigned only after a
+// successful scan, whereas a non-nil inner pointer is scanned into in place
+// without being reset first, so fields without a matching result column keep
+// their existing values. If scanning fails, an inner pointer allocated by Scan
+// remains nil, while a caller-allocated struct may be partially overwritten.
 func (r *Row) Scan(dest ...any) (err error) {
 	defer func() {
 		err = errors.Join(err, r.rows.Close())
 		if err != nil {
-			err = WrapErrorWithQuery(err, r.query, r.args, r.queryFmt)
+			err = WrapErrorWithQueryIfConfigured(err, r.query, r.args, r.queryFmt)
 		}
 	}()
 

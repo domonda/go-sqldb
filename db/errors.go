@@ -14,3 +14,15 @@ func ReplaceErrNoRows(err, replacement error) error {
 func IsOtherThanErrNoRows(err error) bool {
 	return sqldb.IsOtherThanErrNoRows(err)
 }
+
+// UnwrapErrorWithQuery strips the query added by [sqldb.WrapErrorWithQuery]
+// from err, or returns err unchanged if no query-wrapped error is present in
+// its error tree. Passing nil returns nil.
+//
+// Outer single-error wrappers around the query-wrapped error are discarded
+// along with the query; multi-errors are rebuilt from their stripped branches
+// so independent errors joined with it stay observable.
+// See [sqldb.UnwrapErrorWithQuery].
+func UnwrapErrorWithQuery(err error) error {
+	return sqldb.UnwrapErrorWithQuery(err)
+}

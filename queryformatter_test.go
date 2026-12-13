@@ -1,6 +1,8 @@
 package sqldb
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +31,14 @@ func TestConnectionWithoutPlaceholderSubstitution(t *testing.T) {
 		assert.Equal(t, "$1", wrapped.FormatPlaceholder(0))
 	})
 
+	t.Run("wrapping an already wrapped connection returns it unchanged", func(t *testing.T) {
+		// Wrapping must be idempotent so that repeated calls on the way
+		// through several layers don't stack wrappers that each add
+		// another Begin indirection.
+		wrapped := ConnectionWithoutPlaceholderSubstitution(base)
+		assert.Equal(t, wrapped, ConnectionWithoutPlaceholderSubstitution(wrapped))
+	})
+
 	t.Run("Begin returns a wrapped transaction", func(t *testing.T) {
 		wrapped := ConnectionWithoutPlaceholderSubstitution(base)
 		tx, err := wrapped.Begin(t.Context(), 1, nil)
@@ -43,6 +53,62 @@ func TestConnectionWithoutPlaceholderSubstitution(t *testing.T) {
 
 	t.Run("Begin error propagates", func(t *testing.T) {
 		wrapped := ConnectionWithoutPlaceholderSubstitution(base)
+		// id == 0 is rejected by MockConn.Begin.
+		_, err := wrapped.Begin(t.Context(), 0, nil)
+		require.Error(t, err)
+	})
+}
+
+func TestConnectionWithoutQueryInErrors(t *testing.T) {
+	base := NewMockConn(NewQueryFormatter("$"))
+	base.MockExec = func(ctx context.Context, query string, args ...any) error {
+		return errors.New("mock exec error")
+	}
+	const query = /*sql*/ `INSERT INTO invoice (data) VALUES ($1)`
+
+	t.Run("base connection puts query and args into errors", func(t *testing.T) {
+		err := Exec(t.Context(), base, base, query, "secret invoice")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "secret invoice")
+	})
+
+	t.Run("wrapped connection keeps query and args out of errors", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		err := Exec(t.Context(), wrapped, wrapped, query, "secret invoice")
+		require.Error(t, err)
+		assert.Equal(t, "mock exec error", err.Error())
+	})
+
+	t.Run("wrapping an already wrapped connection returns it unchanged", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		assert.Equal(t, wrapped, ConnectionWithoutQueryInErrors(wrapped))
+	})
+
+	t.Run("non-formatter Connection methods pass through", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		// FormatPlaceholder is promoted from the embedded Connection.
+		assert.Equal(t, "$1", wrapped.FormatPlaceholder(0))
+		// Placeholders are still substituted for logging and debugging,
+		// only the error wrapping is affected.
+		q, err := wrapped.SubstitutePlaceholders("SELECT $1", []any{42})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT 42", q)
+	})
+
+	t.Run("Begin returns a wrapped transaction", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		tx, err := wrapped.Begin(t.Context(), 1, nil)
+		require.NoError(t, err)
+		// The transaction must omit the query too, otherwise queries
+		// inside db.Transaction(...) would leak argument values
+		// into error messages and logs.
+		execErr := Exec(t.Context(), tx, tx, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("Begin error propagates", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
 		// id == 0 is rejected by MockConn.Begin.
 		_, err := wrapped.Begin(t.Context(), 0, nil)
 		require.Error(t, err)
@@ -239,3 +305,192 @@ func TestQuoteStringLiteral(t *testing.T) {
 		})
 	}
 }
+
+// errTestPinned is returned by pinnerConn.Conn to prove that the
+// ConnPinner implementation was reached.
+var errTestPinned = errors.New("pinned")
+
+// pinnerConn is a Connection that also implements the optional
+// ConnPinner interface, used to verify what the Connection wrappers
+// expose of the connection they wrap.
+type pinnerConn struct {
+	*MockConn
+}
+
+func (pinnerConn) Conn(ctx context.Context) (PinnedConnection, error) {
+	return nil, errTestPinned
+}
+
+func TestConnectionWrappers_HideOptionalInterfaces(t *testing.T) {
+	base := pinnerConn{NewMockConn(NewQueryFormatter("$"))}
+
+	t.Run("optional interfaces are available on the unwrapped connection", func(t *testing.T) {
+		_, err := PinConn(t.Context(), base)
+		assert.ErrorIs(t, err, errTestPinned)
+		assert.Implements(t, (*ListenerConnection)(nil), base)
+	})
+
+	for _, tt := range []struct {
+		name    string
+		wrapped Connection
+	}{
+		{name: "ConnectionWithoutQueryInErrors", wrapped: ConnectionWithoutQueryInErrors(base)},
+		{name: "ConnectionWithoutPlaceholderSubstitution", wrapped: ConnectionWithoutPlaceholderSubstitution(base)},
+	} {
+		t.Run(tt.name+" hides them", func(t *testing.T) {
+			// Documented caveat of both wrappers: they embed the Connection
+			// interface and therefore expose only its method set. Callers
+			// that need ConnPinner or ListenerConnection must keep a
+			// reference to the unwrapped connection, so this failure mode
+			// must stay visible as an ErrUnsupported instead of silently
+			// running on a different session.
+			_, err := PinConn(t.Context(), tt.wrapped)
+			assert.ErrorIs(t, err, errors.ErrUnsupported)
+			assert.NotImplements(t, (*ListenerConnection)(nil), tt.wrapped)
+		})
+	}
+}
+
+func TestConnectionWithoutQueryInErrors_Row(t *testing.T) {
+	base := NewMockConn(NewQueryFormatter("$"))
+	base.MockQuery = func(ctx context.Context, query string, args ...any) Rows {
+		return NewErrRows(errors.New("mock query error"))
+	}
+	const query = /*sql*/ `SELECT data FROM invoice WHERE data = $1`
+
+	t.Run("base connection puts query and args into the Row error", func(t *testing.T) {
+		row := QueryRow(t.Context(), base, nil, base, query, "secret invoice")
+		var data string
+		err := row.Scan(&data)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "secret invoice")
+	})
+
+	t.Run("wrapped connection keeps query and args out of the Row error", func(t *testing.T) {
+		// Row keeps its own reference to the QueryFormatter it was
+		// created with, so the opt-out has to survive into Row.Scan,
+		// which is where most query errors surface.
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		row := QueryRow(t.Context(), wrapped, nil, wrapped, query, "secret invoice")
+		var data string
+		err := row.Scan(&data)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "secret invoice")
+		assert.NotContains(t, err.Error(), "SELECT data FROM invoice")
+	})
+
+	t.Run("wrapped connection keeps query and args out of Row.Columns errors", func(t *testing.T) {
+		wrapped := ConnectionWithoutQueryInErrors(base)
+		row := QueryRow(t.Context(), wrapped, nil, wrapped, query, "secret invoice")
+		_, err := row.Columns()
+		require.Error(t, err)
+		assert.Equal(t, "mock query error", err.Error())
+	})
+}
+
+func TestConnectionWrappersCombined(t *testing.T) {
+	base := NewMockConn(NewQueryFormatter("$"))
+	base.MockExec = func(ctx context.Context, query string, args ...any) error {
+		return errors.New("mock exec error")
+	}
+	const query = /*sql*/ `INSERT INTO invoice (data) VALUES ($1)`
+
+	t.Run("query omission outermost keeps both behaviors", func(t *testing.T) {
+		// ConnectionWithoutQueryInErrors is the outer wrapper, so its
+		// OmitQueryInErrors is part of the method set while
+		// SubstitutePlaceholders is promoted from the inner wrapper.
+		conn := ConnectionWithoutQueryInErrors(ConnectionWithoutPlaceholderSubstitution(base))
+
+		q, err := conn.SubstitutePlaceholders("SELECT $1", []any{42})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT $1", q)
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("placeholder wrapper outermost keeps both behaviors", func(t *testing.T) {
+		// OmitQueryInErrors is not part of the Connection method set, so it
+		// is not promoted from the inner wrapper. The placeholder wrapper
+		// forwards it explicitly, which makes the composition order
+		// irrelevant.
+		conn := ConnectionWithoutPlaceholderSubstitution(ConnectionWithoutQueryInErrors(base))
+
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.True(t, omitter.OmitQueryInErrors())
+
+		q, err := conn.SubstitutePlaceholders("SELECT $1", []any{42})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT $1", q)
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("placeholder wrapper outermost keeps both behaviors in transactions", func(t *testing.T) {
+		// The placeholder wrapper's Begin wraps the transaction returned by
+		// the inner wrapper's Begin, which is itself wrapped, so the
+		// forwarded opt-out must survive into the transaction.
+		conn := ConnectionWithoutPlaceholderSubstitution(ConnectionWithoutQueryInErrors(base))
+
+		tx, err := conn.Begin(t.Context(), 1, nil)
+		require.NoError(t, err)
+
+		omitter, isOmitter := tx.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.True(t, omitter.OmitQueryInErrors())
+
+		execErr := Exec(t.Context(), tx, tx, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Equal(t, "mock exec error", execErr.Error())
+	})
+
+	t.Run("placeholder wrapper alone does not omit the query", func(t *testing.T) {
+		// The forwarded OmitQueryInErrors must report false when the
+		// wrapped connection does not opt out, so the placeholder wrapper
+		// on its own keeps the query in errors and withholds only the args.
+		conn := ConnectionWithoutPlaceholderSubstitution(base)
+
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.False(t, omitter.OmitQueryInErrors())
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Contains(t, execErr.Error(), "INSERT INTO invoice")
+		assert.NotContains(t, execErr.Error(), "secret invoice")
+	})
+
+	// Value: protects=the placeholder wrapper forwards the value returned by
+	// the wrapped connection's OmitQueryInErrors, not just whether it implements
+	// QueryInErrorsOmitter; fails_when=the forwarding is simplified to
+	// `_, ok := c.Connection.(QueryInErrorsOmitter); return ok`; why_new=the
+	// other subtests only wrap connections that either don't implement the
+	// interface or always return true, so that simplification passes them;
+	// seam=none; no_claim=how a connection decides its OmitQueryInErrors value.
+	t.Run("placeholder wrapper forwards an opt-in of the wrapped connection", func(t *testing.T) {
+		// A connection may implement QueryInErrorsOmitter and still decide
+		// to keep queries in errors, like WrapErrorWithQueryIfConfigured
+		// honors for a QueryFormatter. Wrapping it must not flip that.
+		conn := ConnectionWithoutPlaceholderSubstitution(keepQueryConn{base})
+
+		omitter, isOmitter := conn.(QueryInErrorsOmitter)
+		require.True(t, isOmitter)
+		assert.False(t, omitter.OmitQueryInErrors())
+
+		execErr := Exec(t.Context(), conn, conn, query, "secret invoice")
+		require.Error(t, execErr)
+		assert.Contains(t, execErr.Error(), "INSERT INTO invoice")
+	})
+}
+
+// keepQueryConn is a Connection that implements QueryInErrorsOmitter
+// but opts in to queries in errors.
+type keepQueryConn struct {
+	*MockConn
+}
+
+func (keepQueryConn) OmitQueryInErrors() bool { return false }
