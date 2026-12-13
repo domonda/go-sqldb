@@ -22,14 +22,16 @@ result into a struct pointer you already allocated.
 ### Added
 
 - **`sqldb.ConnectionWithoutQueryInErrors(conn)`**: Wraps a `Connection` so
-  errors from its queries carry neither the SQL statement nor its arguments—the
-  strictest redaction layer above `sqldb.KeepSecret` and
-  `sqldb.ConnectionWithoutPlaceholderSubstitution`. Persists across
+  errors from its queries carry neither the SQL statement nor its formatted
+  arguments—the strictest redaction layer above `sqldb.KeepSecret` and
+  `sqldb.ConnectionWithoutPlaceholderSubstitution`. The driver's own error
+  message is kept and can contain argument values, and schema introspection
+  errors still include their catalog query. Persists across
   `Connection.Begin`, is idempotent when applied repeatedly, and combines with
   `ConnectionWithoutPlaceholderSubstitution` in either order (the placeholder
   wrapper now forwards `OmitQueryInErrors`). Both wrappers expose only the core
   `Connection` method set, so optional interfaces (`QueryBuilder`, `ConnPinner`,
-  `ListenerConnection`) are not forwarded through them.
+  `PinnedConnection`, `ListenerConnection`) are not forwarded through them.
 - **`sqldb.QueryInErrorsOmitter` and `sqldb.WrapErrorWithQueryIfConfigured`**:
   Lets custom `QueryFormatter` implementations opt out of query wrapping via
   `OmitQueryInErrors() bool`. All query, exec, insert, update, upsert, delete,
@@ -39,7 +41,7 @@ result into a struct pointer you already allocated.
 - **`sqldb.UnwrapErrorWithQuery(err)` and `db.UnwrapErrorWithQuery(err)`**:
   Strips the query added by `WrapErrorWithQuery` from an error (or returns it
   unchanged if it carries no query). Uses `errors.AsType` to handle errors
-  wrapped further with `%w`: outer single-error wrappers around the
+  wrapped further with `%w`. Outer single-error wrappers around the
   query-wrapped error are discarded with the query, while multi-errors joining
   it with independent errors (such as a failed transaction's `ROLLBACK` error)
   are rebuilt with `errors.Join` from their stripped branches so `errors.Is`

@@ -138,10 +138,12 @@ type Connection interface {
 // either order. Wrapping an already wrapped connection returns it unchanged.
 //
 // The returned [Connection] exposes only the core [Connection] method set, so
-// optional interfaces of conn such as [ConnPinner], [ListenerConnection], and
-// [QueryBuilder] are not available on it. Passing it to db.SetConn therefore
-// falls back to the query builder configured via db.SetQueryBuilder, whose
-// [StdReturningQueryBuilder] default does not implement [UpsertQueryBuilder].
+// optional interfaces of conn such as [ConnPinner], [ListenerConnection],
+// [PinnedConnection], and [QueryBuilder] are not available on it. Passing it
+// to db.SetConn therefore falls back to the query builder configured via
+// db.SetQueryBuilder, whose [StdReturningQueryBuilder] default does not
+// implement [UpsertQueryBuilder], and db.PinnedConn no longer recognizes a
+// wrapped pinned connection as pinned.
 func ConnectionWithoutPlaceholderSubstitution(conn Connection) Connection {
 	if _, ok := conn.(connectionWithoutPlaceholderSubstitution); ok {
 		return conn
@@ -182,8 +184,17 @@ func (c connectionWithoutPlaceholderSubstitution) Begin(ctx context.Context, id 
 // ConnectionWithoutQueryInErrors returns a [Connection] that wraps conn and
 // implements [QueryInErrorsOmitter] so that errors from queries executed with
 // it are not wrapped with the query by [WrapErrorWithQueryIfConfigured]. Use
-// this when neither SQL statements nor their arguments may appear in error
-// messages or logs, and pass the result to sqldb functions or to db.SetConn.
+// this when neither SQL statements nor their formatted arguments may appear
+// in error messages or logs, and pass the result to db.SetConn or to sqldb
+// functions.
+//
+// The sqldb functions decide by the [QueryFormatter] argument, not by the
+// connection argument, so pass the wrapped connection as both, as the db
+// package does.
+//
+// The message of the driver error itself is passed through unchanged and can
+// contain argument values, for example MySQL's "Duplicate entry '<value>'"
+// for a unique violation or PostgreSQL's invalid input syntax errors.
 //
 // This is stricter than [ConnectionWithoutPlaceholderSubstitution], which
 // keeps the SQL statement in error messages while leaving placeholders
@@ -195,10 +206,11 @@ func (c connectionWithoutPlaceholderSubstitution) Begin(ctx context.Context, id 
 //
 // Like [ConnectionWithoutPlaceholderSubstitution], the returned [Connection]
 // exposes only the core [Connection] method set, so optional interfaces of
-// conn such as [ConnPinner], [ListenerConnection], and [QueryBuilder] are not
-// available on it. Passing it to db.SetConn therefore falls back to the query
-// builder configured via db.SetQueryBuilder, whose [StdReturningQueryBuilder]
-// default does not implement [UpsertQueryBuilder].
+// conn such as [ConnPinner], [ListenerConnection], [PinnedConnection], and
+// [QueryBuilder] are not available on it. Passing it to db.SetConn therefore
+// falls back to the query builder configured via db.SetQueryBuilder, whose
+// [StdReturningQueryBuilder] default does not implement [UpsertQueryBuilder],
+// and db.PinnedConn no longer recognizes a wrapped pinned connection as pinned.
 func ConnectionWithoutQueryInErrors(conn Connection) Connection {
 	if _, ok := conn.(connectionWithoutQueryInErrors); ok {
 		return conn
